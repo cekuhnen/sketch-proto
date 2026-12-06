@@ -2,7 +2,7 @@
 //! The arrangement is a derived cache, kept current incrementally on every edit
 //! (and rebuilt from scratch on load or after changing the gap tolerance).
 //!
-//! Fill storage is Mode S (FILL_ENGINE.md §2.2): a seed point plus up to four
+//! Fill storage is Mode S (docs/FILL_ENGINE.md §2.2): a seed point plus up to four
 //! sparse side hints. No face boundary, contour or segment list is persisted.
 
 use crate::arrangement::{build, Arrangement, Pending, Seg, Src, GAP};
@@ -492,7 +492,7 @@ impl Document {
     }
 }
 
-/// Re-resolve every fill against the current arrangement (FILL_ENGINE.md §5).
+/// Re-resolve every fill against the current arrangement (docs/FILL_ENGINE.md §5).
 /// Moves seeds when the hints show a face moved away, refreshes hints.
 /// Strokes part of the way (`t` ∈ [0, 1]) from `from` to `to`, matched by id: control points
 /// are interpolated where the counts agree; otherwise the stroke keeps its `from` shape.

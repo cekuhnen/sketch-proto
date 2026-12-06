@@ -18275,7 +18275,7 @@ $("vsize").oninput = (e) => { vsize[tool] = +e.target.value; $("vsizeOut").textC
 // File = JSON: layers (order, name, visibility, opacity, fill source, mask ops) with their strokes
 // (control points + style) and fills (colour, z, seed, side hints, interior samples). No region
 // geometry is stored: regions are rebuilt from the strokes and fills re-find theirs from their
-// anchors (a fill is never stored as its contours).
+// anchors (see docs/FILL_ENGINE.md §2.2).
 const FORMAT = "fillcore-sketch", VERSION = 1, AUTOSAVE = "fillcore.autosave.v1";
 let fileHandle = null, docName = "untitled", dirty = false, autosaveT = null;
 const r3 = (v) => Math.round(v * 1000) / 1000;
