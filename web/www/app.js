@@ -4713,7 +4713,12 @@ function drawImgs(t, L, ex = 0.5) {
 function imgWorldBox(im) { if (im.lat) { const b = bboxOf(im.lat.P.flat()); return b; } const q = imgQuad(im); return [Math.min(...q.map((p) => p[0])), Math.min(...q.map((p) => p[1])), Math.max(...q.map((p) => p[0])), Math.max(...q.map((p) => p[1]))]; }
 const inQuad = (Q, x, y) => { let sg = 0; for (let i = 0; i < 4; i++) { const a = Q[i], b = Q[(i + 1) % 4], c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]); if (Math.abs(c) < 1e-12) continue; if (sg && Math.sign(c) !== sg) return false; sg = Math.sign(c); } return true; };
 function pickImg(L, x, y) { const A = imgsOf(L); for (let i = A.length - 1; i >= 0; i--) { if (A[i].lat) { if (inPoly(latOutline(A[i].lat), x, y)) return A[i]; continue; } if (A[i].q) { if (inQuad(A[i].q, x, y)) return A[i]; continue; } const q = mPt(invM(A[i].m), [x, y]), cb = imgCB(A[i]); if (q[0] >= cb[0] && q[1] >= cb[1] && q[0] <= cb[2] && q[1] <= cb[3]) return A[i]; } return null; }
-const imgData = (im) => im.data && im._dv === ((im.src && im.src._pv) || 0) ? im.data : (im._dv = (im.src && im.src._pv) || 0, im.data = im.src.toDataURL(im.alpha ? "image/png" : "image/jpeg", 0.92)); /* (a painted picture: _pv counts its edits) */
+function imgData(im) { /* the picture as a data URL for saving, cached until it is painted on (src._pv counts its edits) */
+  const v = (im.src && im.src._pv) || 0;
+  if (im.data && (im._dv === v || (im._dv == null && !v))) { im._dv = v; return im.data; } /* (a picture loaded from a drawing: its data is the picture) */
+  let c = im.src; if (!(c && c.toDataURL)) { if (im.data) return im.data; c = document.createElement("canvas"); c.width = im.w; c.height = im.h; c.getContext("2d").drawImage(im.src, 0, 0, im.w, im.h); } /* (an <img> can't encode itself) */
+  im._dv = v; return (im.data = c.toDataURL(im.alpha ? "image/png" : "image/jpeg", 0.92));
+}
 async function importImage(file, n = 0) {
   const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
   const im0 = new Image();
