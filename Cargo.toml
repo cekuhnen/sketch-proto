@@ -1,0 +1,14 @@
+[package]
+name = "fillcore"
+version = "0.1.0"
+edition = "2021"
+description = "Spike: live region fill over hand-drawn vector strokes (see ../FILL_ENGINE.md)"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Intentionally none for the spike: everything is std-only so the algorithm
+# provenance is easy to audit (see FILL_ENGINE.md §10).
+
+[profile.release]
+debug = true

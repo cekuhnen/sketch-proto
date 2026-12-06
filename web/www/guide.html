@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fillcore guide</title>
+<style>
+  :root { --bg: #fbfaf7; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2dfd8;
+    --draw: #2f6fde; --draft: #df7a1c; --edit: #1f9a6a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --panel: #232326; --ink: #ececef; --muted: #9a9aa2; --line: #3a3a40; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1060px; margin: 0 auto; padding: 32px 16px 48px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: -.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  header a.back { color: var(--draw); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  .grid { columns: 2 440px; column-gap: 20px; }
+  section { break-inside: avoid; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px 12px; margin: 0 0 20px; }
+  h2 { margin: 0 0 8px; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+  h2 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  p { margin: 6px 0; }
+  ul { margin: 6px 0; padding-left: 18px; }
+  li { margin: 4px 0; }
+  dl { margin: 6px 0; display: grid; grid-template-columns: minmax(0, 8.5em) 1fr; gap: 6px 14px; }
+  dt { overflow-wrap: anywhere; }
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; background: var(--bg); white-space: nowrap; }
+  .muted { color: var(--muted); }
+  footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 8px; }
+  footer a { color: inherit; }
+  @media (max-width: 520px) { dl { grid-template-columns: 1fr; } dt { margin-top: 6px; } }
+  @media print { body { background: #fff; color: #000; font-size: 11px; } main { padding: 0; max-width: none; } section { border-color: #ccc; padding: 8px 10px; margin-bottom: 10px; } header a.back { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>fillcore guide</h1>
+      <p>Everything on one page. In the app: menu → Help, or <kbd>?</kbd> for all keyboard shortcuts.</p>
+    </div>
+    <a class="back" href="./" onclick="if (window.opener || history.length <= 1) { window.close(); if (!window.closed) return true; return false; }">← Back to the app</a>
+  </header>
+
+  <div class="grid">
+    <section>
+      <h2>The screen</h2>
+      <dl>
+        <dt>Left</dt><dd>The tools, in three groups: <b style="color:var(--draw)">Draw</b>, <b style="color:var(--draft)">Draft</b> and <b style="color:var(--edit)">Edit</b>. Select is always at the top.</dd>
+        <dt>Top</dt><dd>The settings of the current tool. <b>⋯</b> holds the rest; <b>stroke</b> sets how lines are smoothed.</dd>
+        <dt>Top left</dt><dd>Menu (open, save, export, paper, preferences), file name, undo and redo.</dd>
+        <dt>Top right</dt><dd>Zoom, fit, canvas angle, on-screen <kbd>⇧</kbd> and <kbd>⌥</kbd>, full screen, and the Layers panel.</dd>
+        <dt>Bottom</dt><dd>Grid, Snap, Guide, Symmetry and Units.</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Moving around</h2>
+      <ul>
+        <li><b>Pan:</b> two fingers, or hold <kbd>Space</kbd> and drag. <b>Zoom:</b> pinch, or the trackpad. <kbd>⇧1</kbd> fits the drawing.</li>
+        <li><b>Undo:</b> <kbd>⌘Z</kbd>, or tap with two fingers. <b>Redo:</b> <kbd>⇧⌘Z</kbd>, or tap with three.</li>
+        <li><b>Turn the canvas:</b> twist two fingers (it snaps square near 0°, 90°, 180° and 270°); on a Mac, ⇧ + Space drag, ⌥ + scroll or a trackpad twist in Safari; or drag sideways on the angle button. Tap the angle button to square up again.</li>
+        <li><b>Quick wheel:</b> right-click, the <kbd>`</kbd> key, or (with Pencil only on) a finger held still.</li>
+        <li><b>iPad:</b> with <i>Pencil only</i> on (Preferences; it turns on by itself the first time you use a pen), the Pencil draws and fingers pan, zoom, turn and undo.</li>
+        <li><b>Full screen:</b> the corners button at the top right, or <kbd>⌃⌘F</kbd>; <kbd>Esc</kbd> leaves it. Works in Chrome, Edge, Firefox and Safari on Mac and iPad (iPhone Safari has no full screen for pages).</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2><span class="dot" style="background:var(--draw)"></span>Draw</h2>
+      <dl>
+        <dt>Pen <kbd>P</kbd></dt><dd>Freehand vector lines with pressure. Pick the <b>brush</b> (Fine liner, Ink, Pencil, Marker, Airbrush, Pastel…) and its <b>width</b>, in real pen sizes. The <b>Knock-out</b> brush hides what lies under it on its layer, like a mask drawn as a stroke (soft 0 % = a hard edge, more = softer, as the mask brush; strength sets how much it hides; with a pen, pressure sets its width; Arrange decides what it cuts). <b>Stroke</b> recipes: <i>Clean line</i> (fully smoothed, the default), <i>Freehand</i>, <i>Lead ruler</i> (a rubber band for long, even curves) and <i>Class-A CV</i> (a fair CV curve with its curvature comb). <b>Hold to shape:</b> keep the pen still at the end of a stroke and it becomes a clean line, arc, circle, rectangle…</dd>
+        <dt>Curve</dt><dd><i>Spline</i>: click points and the curve runs through them. <i>CV curve</i>: click control points.</dd>
+        <dt>Line <kbd>L</kbd></dt><dd>Drag a straight line, or a <i>Polyline</i> (click points, <kbd>Enter</kbd> finishes). Type a number right after drawing to set its length.</dd>
+        <dt>Shape <kbd>R</kbd></dt><dd>Rectangle, ellipse, circle, arc, polygon. Their sizes appear in the bar; type to change them.</dd>
+        <dt>Fill <kbd>F</kbd></dt><dd>Tap inside any area closed by lines. The fill <b>follows</b> when you move or reshape those lines. Colours, gradients or textures.</dd>
+        <dt>Fill shape</dt><dd>Draw round an area: it fills in the fill colour, with no outline. Lift anywhere and it closes by itself.</dd>
+        <dt>Gradient <kbd>G</kbd></dt><dd>Drag across a filled region to give it a live gradient (start and end colours: the two squares in the bar).</dd>
+        <dt>Erase <kbd>E</kbd></dt><dd>Tap a line to delete it; drag to cut away only the parts you cover.</dd>
+        <dt>Eyedropper <kbd>I</kbd></dt><dd>Tap to take a colour from the drawing.</dd>
+        <dt>Mask <kbd>M</kbd></dt><dd>Paint straight into the active layer's mask (it gets one if it has none). <kbd>X</kbd> switches between hiding and revealing.</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2><span class="dot" style="background:var(--draft)"></span>Draft</h2>
+      <p class="muted">CAD-style tools. Most snap to ends, corners, centres and crossings.</p>
+      <dl>
+        <dt>Trim <kbd>T</kbd></dt><dd>Tap a piece between crossings to remove it. Hold <kbd>⇧</kbd> to <b>extend</b> an end to the next line instead.</dd>
+        <dt>Split <kbd>K</kbd> · Break <kbd>X</kbd></dt><dd>Split cuts a line in two (it snaps to crossings). Break removes the part you drag along.</dd>
+        <dt>Join <kbd>Z</kbd></dt><dd>Tap a line to join it with every line that meets it end to end.</dd>
+        <dt>Length</dt><dd><i>Extend</i>: drag an end longer or shorter, or tap an end and then a line to run on <b>exactly to it</b>. <i>Rope</i>: pull an end, the length stays. <i>Bow</i>: push the curve sideways, the ends stay. Type an exact length (<code>400</code>, <code>+10</code>, <code>150%</code>) in the bar.</dd>
+        <dt>Offset <kbd>O</kbd></dt><dd>Drag from a line for a parallel copy at a distance.</dd>
+        <dt>Fillet <kbd>J</kbd> · Chamfer <kbd>H</kbd></dt><dd>Round or cut a corner. Fillets can be a plain arc or a smoother G2 / G3 curve.</dd>
+        <dt>Bridge <kbd>B</kbd></dt><dd>Tap two ends to join them with a smooth curve.</dd>
+        <dt>Boolean</dt><dd>Tap or box-select closed shapes, then <b>Union</b>, <b>Subtract</b> (the upper shapes from the lowest), <b>Intersect</b> or <b>Divide</b> into all the pieces. The result is clean closed strokes.</dd>
+        <dt>Dimension · Text · Ruler · Protractor</dt><dd>Dimensions and texts belong to the layer that was active when you made them: they hide, lock and move with it (Select one, then pick another layer in its bar to move it). Ruler and Protractor only measure. Measure something whose real size you know, then <b>set scale</b> (the numbers read in real units) or <b>scale to…</b> (the selected strokes, or the image you measured on, are resized so that distance is what you type — an imported photo to real size). These four also work on an image layer, and Ruler, Protractor and Dimension snap to a photo's edges and corners (hold Ctrl / ⌘ to place freely).</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2><span class="dot" style="background:var(--edit)"></span>Edit</h2>
+      <dl>
+        <dt>Select <kbd>V</kbd></dt><dd>Tap, drag a box or a lasso. Drag the box's corners to scale. The floating bar flips, turns by 90°, duplicates and deletes; for a curve it shows its length, which you can type. On an image layer: tap an image to pick it and drag it to move it; the bar's <b>Box</b>, <b>Perspective</b>, <b>Shear</b> and <b>Lattice</b> set what its handles do. Drag from anything not selected to draw a box (or a lasso): every image it catches is selected, shown with a dashed outline, and they move, scale, turn and delete together with any strokes in the selection. <kbd>⇧</kbd>-tap adds an image to that selection or takes it out. <b>Arrange</b> (in the floating bar, or ⌘] ⌘[ with Shift for all the way) brings strokes or images forward and back within their layer. The Layers panel lists an image layer's images, and a vector layer's strokes (open its ▸ n chip): tap one to select it, drag it up or down to change what's in front.</dd>
+        <dt>Edit points <kbd>A</kbd></dt><dd>Drag the points or CVs of a curve. Drag a box over lines to pick just their points inside it. Double-click a CV curve to add a point without changing its shape.</dd>
+        <dt>Fair</dt><dd>Tap a curve to even out its bends; watch the comb.</dd>
+        <dt>Move <kbd>U</kbd> · Rotate <kbd>C</kbd> · Scale <kbd>S</kbd></dt><dd>Exact transforms about a base point; points snap to ends, corners, centres and crossings. On an image layer they work on the selected image (or the layer's paint), as do Mirror and Array.</dd>
+        <dt>Align · Blend</dt><dd><b>Align</b>: tap or box-select strokes (or keep points picked in Edit points), then line up edges or centres, or space them evenly. <b>Blend</b>: tap two strokes for in-betweens (no Shift needed), or select two first and choose Blend; set the steps in the bar.</dd>
+        <dt>Mirror <kbd>Q</kbd> · Array <kbd>N</kbd> · Stretch <kbd>Y</kbd></dt><dd>Mirror across a line, copy in a grid or around a centre, or stretch the part caught in a box.</dd>
+        <dt>Free-form <kbd>W</kbd> · Deform <kbd>D</kbd></dt><dd>Bend the selection with a lattice, perspective or shear; or push lines with a soft brush.</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Layers</h2>
+      <ul>
+        <li><b>Vector layers</b> hold lines and fills; <b>paint layers</b> hold pixels and get their own tools: Brush, Airbrush, Eraser, Smudge, Blur, Bucket, Gradient, Area and Transform (moves, scales and turns the layer's own paint; its images are moved with Select).</li>
+        <li><b>Images:</b> the <b>Image</b> button (or drop or paste a picture) puts it on the active paint layer, or on a new paint layer above the active one. Pick it with Select <kbd>V</kbd> to move, scale and turn it; paint, erase and mask over it like any paint layer.</li>
+        <li><b>Fill regions from another layer:</b> put colours on their own layer under the line art, and they fill the line art's areas.</li>
+        <li><b>Masks</b> hide or reveal parts of a layer. Opacity, blend modes and groups are in each layer's <b>⋯</b>.</li>
+        <li><b>3D reference:</b> import a <code>.glb</code> model, select it and turn it with the Camera tool (shown while a model is selected), and draw over it; lines snap to its edges.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Precision</h2>
+      <ul>
+        <li><b>Snap</b> to ends, corners, centres and crossings. Hold <kbd>⌘</kbd> to draw freely.</li>
+        <li><b>Grid</b>: square, isometric, 1-, 2- or 3-point perspective, or a 3D model's grid that follows its camera.</li>
+        <li><b>Guide</b>: a line, arc, angle, ellipse, circle or rectangle that strokes follow. <b>Symmetry</b> mirrors what you draw.</li>
+        <li><b>Units</b>: px, mm, cm, m, in or ft, with a drawing scale (1:N). Pen widths stay real sizes on paper.</li>
+        <li><kbd>⇧</kbd> snaps angles, makes perfect circles and squares, and rounds lengths to whole units.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Your drawings and files</h2>
+      <ul>
+        <li><b>Drawings</b> (tap the file name at the top left, or menu → Drawings…): all your drawings with pictures, newest first. Tap one to open it; <b>+ New drawing</b> starts another. Each saves itself as you work, so switching never loses anything.</li>
+        <li><b>⋯</b> on a drawing: rename, duplicate, save to file, delete. Deleted drawings wait in <b>Recently deleted</b> for 30 days.</li>
+        <li><b>Save</b> (<kbd>⌘S</kbd>) keeps a <code>.fillsketch</code> file. Chrome and Edge on a computer save into the file you picked, and <kbd>⌘S</kbd> writes it again; on iPad, iPhone and Android the share sheet offers Save to Files, iCloud Drive, Google Drive, AirDrop or Mail; other browsers download it.</li>
+        <li><b>Open file…</b> (<kbd>⌘O</kbd>, or drop a file on the canvas) adds the file to your drawings; the one you were on stays.</li>
+        <li><b>Back up all</b> writes every drawing into one <code>.zip</code>; <b>Restore backup…</b> brings them back, on this or another device or browser. Browsers can clear their storage, so back up now and then.</li>
+        <li><b>Install it as an app:</b> menu → <b>Install fillcore…</b> (Chrome and Edge), or in Safari on iPad and iPhone: Share → <b>Add to Home Screen</b>. It opens in its own window, full screen on iPad, and works offline. On a computer, <code>.fillsketch</code> files then open in it. The installed app keeps its own drawings: move them over with <b>Back up all</b> and <b>Restore backup…</b>.</li>
+        <li><b>Work offline from a file</b> (Mac, PC): menu → <b>Download for offline use…</b> gives you <code>fillcore.html</code>, one file with everything inside. Open it in Chrome or Edge from any folder, USB stick or network share — no internet, no install. Its drawings stay in that browser.</li>
+        <li><b>Export</b> (<kbd>⌘E</kbd>): PNG, SVG, and PDF with one page per artboard. Add artboards and paper in the menu.</li>
+        <li>Your drawings stay on your device, and fillcore needs no connection: its fonts are built in (including osifont, ISO 3098 lettering for technical drawings).</li>
+      </ul>
+    </section>
+  </div>
+
+  <footer>© 2026 Claas Kuhnen · fillcore is open source under the <a href="LICENSE.txt">MIT licence</a></footer>
+</main>
+</body>
+</html>

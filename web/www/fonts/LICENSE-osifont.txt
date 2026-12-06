@@ -1,0 +1,11 @@
+osifont — ISO 3098 lettering for technical drawings
+https://github.com/hikikomori82/osifont
+
+The file osifont-lgpl3fe.woff is the font as published by its authors, unmodified, under the
+GNU Lesser General Public License version 3 with the GPL font exception
+(https://www.gnu.org/licenses/lgpl-3.0.html, https://www.gnu.org/licenses/gpl-faq.html#FontException).
+Its source (FontForge .sfd) is available at the address above.
+
+The font exception: "As a special exception, if you create a document which uses this font, and embed
+this font or unaltered portions of this font into the document, this font does not by itself cause the
+resulting document to be covered by the GNU General Public License."

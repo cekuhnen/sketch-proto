@@ -1,0 +1,668 @@
+// ───────────── 3D models (GLB) to sketch over ─────────────
+// A GLB model is placed on a paint layer like an image (im.model on one of the layer's images): its picture is a
+// render from the model's own camera, so it moves, scales, turns, saves, exports and composites like any placed image,
+// and layers above it are for sketching over it. The Camera tool changes the view: drag orbits, Shift-drag pans, Alt-drag
+// dollies (the on-screen Shift / Alt keys work too); its bar switches perspective / orthographic, the lens (mm, 35 mm
+// film), standard views, the look (clay, colour, edges, ghost), a turntable turn of the model and a camera lock; under ⋯
+// the light direction and a section plane. Grid makes the perspective grid follow the camera (its vanishing points are
+// the model's axes), and Line / Shape snap to the model's visible corners and edges. Every change is one undo step: the
+// image is replaced (a new picture), so undo brings the old view back exactly.
+// three.js (vendor/, MIT) is loaded only when a model is imported or its camera is first used.
+const M3 = { lib: null, loading: null, renderer: null, cache: new Map(), rt: null, dm: null, gridKey: null };
+const M3_W = 2048, M3_H = 1536; // render size of a model's picture (4:3)
+const DEG = Math.PI / 180;
+function m3Lib() {
+  if (M3.lib) return Promise.resolve(M3.lib);
+  return M3.loading || (M3.loading = (async () => {
+    const THREE = await import(window.__fcModule ? window.__fcModule("three") : "./vendor/three.module.min.js"), { GLTFLoader } = await import(window.__fcModule ? window.__fcModule("gltf") : "./vendor/GLTFLoader.js"); /* (the single-file build hands over its own copies) */
+    M3.lib = { THREE, GLTFLoader }; return M3.lib;
+  })().catch((e) => { M3.loading = null; throw e; }));
+}
+function b64FromBuf(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+function bufFromB64(b) { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; }
+const m3Uid = () => "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+// The parsed model (once per model, shared by its copies and undo states): centred on the origin, its size, materials.
+async function m3Entry(model) {
+  const hit = M3.cache.get(model.mid); if (hit) return hit;
+  const { THREE, GLTFLoader } = await m3Lib();
+  const gltf = await new Promise((res, rej) => new GLTFLoader().parse(bufFromB64(model.glb), "", res, (e) => rej(e instanceof Error ? e : new Error(String(e && e.message || e)))));
+  const inner = gltf.scene || (gltf.scenes && gltf.scenes[0]); if (!inner) throw new Error("no scene in the file");
+  const box = new THREE.Box3().setFromObject(inner); if (box.isEmpty()) throw new Error("the model has no geometry");
+  const c = box.getCenter(new THREE.Vector3()), radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
+  inner.position.sub(c); const root = new THREE.Group(); root.add(inner);
+  const meshes = []; root.traverse((o) => { if (o.isMesh) { if (o.geometry && !o.geometry.getAttribute("normal") && o.geometry.getAttribute("position")) o.geometry.computeVertexNormals(); meshes.push({ o, mat: o.material }); } }); /* a model saved without normals: work them out (else it is lit black) */
+  const clay = new THREE.MeshStandardMaterial({ color: 0xd9d5cd, roughness: 0.85, metalness: 0, side: THREE.DoubleSide }); // both sides: exports often have faces turned the wrong way
+  const depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  const line = new THREE.LineBasicMaterial({ color: 0x26262a });
+  const edges = []; for (const { o } of meshes) { const e = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 28), line); e.visible = false; o.add(e); edges.push(e); } // sharp edges (over 28°), drawn with the mesh
+  // section cap: each mesh is drawn again into the stencil only (back faces +1, front faces −1, whatever is in front), so
+  // where the cut plane is inside the solid the count is not 0 and the cap plane is drawn there. Wrongly turned faces
+  // count −1 instead of +1, which still fills. Needs a closed mesh: an open one leaks (fill: none).
+  const sOp = (back) => { const op = back ? THREE.IncrementWrapStencilOp : THREE.DecrementWrapStencilOp; return new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false, side: back ? THREE.BackSide : THREE.FrontSide, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilFail: op, stencilZFail: op, stencilZPass: op }); };
+  const sBack = sOp(true), sFront = sOp(false), writers = [];
+  for (const { o } of meshes) for (const sm of [sBack, sFront]) { const w = new THREE.Mesh(o.geometry, sm); w.renderOrder = 1; w.visible = false; o.add(w); writers.push(w); }
+  const capStencil = { stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc, stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp };
+  const capMat = new THREE.MeshBasicMaterial({ color: 0x76716a, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...capStencil });
+  const capDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide, ...capStencil }); // the cap in the snap depth picture: it hides what is behind it
+  const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), capMat); cap.renderOrder = 2; cap.visible = false; root.add(cap);
+  const cutLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x26262a })); cutLine.renderOrder = 3; cutLine.visible = false; root.add(cutLine); // the section outline
+  const silLine = new THREE.LineSegments(new THREE.BufferGeometry(), line); silLine.visible = false; root.add(silLine); // silhouettes of smooth surfaces (Edges, Ghost), clipped like the edges
+  const E = { root, radius, meshes, edges, clay, depth, line, writers, sBack, sFront, cap, capMat, capDepth, capStencil, cutLine, cutKey: null, cutSegs: null, local: null, hatch: null, silLine, silSegs: null, adj: null };
+  M3.cache.set(model.mid, E); return E;
+}
+// the meshes' triangles in the model's own frame (it turns with the turntable, so does the section): read once
+function m3Local(E) {
+  if (E.local) return E.local;
+  const { THREE } = M3.lib, inv = E.root.matrixWorld.clone().invert(), v = new THREE.Vector3();
+  return (E.local = E.meshes.map(({ o }) => {
+    const p = o.geometry.getAttribute("position"), ix = o.geometry.index, M = inv.clone().multiply(o.matrixWorld), pos = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i).applyMatrix4(M); pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z; }
+    return { pos, idx: ix ? ix.array : null };
+  }));
+}
+// the section outline: where the plane crosses each triangle (model frame), kept for the same plane
+function m3Contour(E, c) {
+  const key = `${c.axis},${c.at || 0}`; if (E.cutKey === key) return E.cutSegs;
+  const a = "xyz".indexOf(c.axis.replace("-", "")), at = (c.at || 0) * E.radius, out = [], q = [0, 0, 0];
+  for (const { pos, idx } of m3Local(E)) {
+    const n = idx ? idx.length : pos.length / 3;
+    for (let t = 0; t + 2 < n && out.length < 900000; t += 3) {
+      const I = [idx ? idx[t] : t, idx ? idx[t + 1] : t + 1, idx ? idx[t + 2] : t + 2], d = I.map((i) => pos[i * 3 + a] - at);
+      if ((d[0] < 0) === (d[1] < 0) && (d[1] < 0) === (d[2] < 0)) continue;
+      for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+        if ((d[i] < 0) === (d[j] < 0)) continue;
+        const k = d[i] / (d[i] - d[j]), A = I[i] * 3, B = I[j] * 3;
+        for (let x = 0; x < 3; x++) q[x] = pos[A + x] + (pos[B + x] - pos[A + x]) * k;
+        out.push(q[0], q[1], q[2]);
+      }
+    }
+  }
+  E.cutKey = key; E.cutSegs = new Float32Array(out); return E.cutSegs;
+}
+// Silhouettes: sharp edges come from EdgesGeometry; a smooth surface (a cylinder, a sphere, a car body) has none, so its
+// outline is where the surface turns away from the camera: an edge between two nearly parallel triangles (under 28°) of
+// which one faces the camera and the other doesn't. The smooth edges are found once (vertices merged by position, so
+// split normals / UV seams don't break it; a neighbour turned the wrong way is turned back), the test runs per view.
+function m3Adj(E) {
+  if (E.adj) return E.adj;
+  const cosT = Math.cos(28 * DEG), P = [], N1 = [], N2 = [], q = E.radius * 1e-5;
+  for (const { pos, idx } of m3Local(E)) {
+    const nv = pos.length / 3, vid = new Int32Array(nv), vmap = new Map(); let k = 0;
+    for (let i = 0; i < nv; i++) { const key = `${Math.round(pos[i * 3] / q)},${Math.round(pos[i * 3 + 1] / q)},${Math.round(pos[i * 3 + 2] / q)}`; let id = vmap.get(key); if (id === undefined) vmap.set(key, (id = k++)); vid[i] = id; }
+    const nt = ((idx ? idx.length : nv) / 3) | 0, fn = new Float32Array(nt * 3), em = new Map();
+    for (let t = 0; t < nt; t++) {
+      const v = [0, 1, 2].map((j) => (idx ? idx[t * 3 + j] : t * 3 + j)), [a, b, c] = v.map((i) => i * 3);
+      const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2], wx = pos[c] - pos[a], wy = pos[c + 1] - pos[a + 1], wz = pos[c + 2] - pos[a + 2];
+      let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz); if (l > 0) { nx /= l; ny /= l; nz /= l; }
+      fn[t * 3] = nx; fn[t * 3 + 1] = ny; fn[t * 3 + 2] = nz;
+      for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+        const ia = vid[v[i]], ib = vid[v[j]]; if (ia === ib) continue;
+        const key = ia < ib ? ia * nv + ib : ib * nv + ia, e = em.get(key);
+        if (e === undefined) em.set(key, [t, v[i], v[j]]); else e.push(t); // two triangles: a shared edge; more: not a clean surface (skipped)
+      }
+    }
+    for (const e of em.values()) {
+      if (e.length !== 4) continue;
+      const t1 = e[0] * 3, t2 = e[3] * 3, d = fn[t1] * fn[t2] + fn[t1 + 1] * fn[t2 + 1] + fn[t1 + 2] * fn[t2 + 2];
+      if (Math.abs(d) < cosT) continue; const sg = d < 0 ? -1 : 1;
+      for (const i of [e[1], e[2]]) P.push(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+      N1.push(fn[t1], fn[t1 + 1], fn[t1 + 2]); N2.push(sg * fn[t2], sg * fn[t2 + 1], sg * fn[t2 + 2]);
+    }
+  }
+  return (E.adj = { P: new Float32Array(P), N1: new Float32Array(N1), N2: new Float32Array(N2) });
+}
+function m3Sil(E, C, ortho) { // the silhouette for this camera (model frame) → E.silLine and E.silSegs
+  const { THREE } = M3.lib, A = m3Adj(E), inv = E.root.matrixWorld.clone().invert();
+  const cp = C.position.clone().applyMatrix4(inv), dir = new THREE.Vector3(0, 0, -1).applyQuaternion(C.quaternion).transformDirection(inv), out = [];
+  const { P, N1, N2 } = A, n = N1.length / 3;
+  for (let i = 0; i < n && out.length < 1200000; i++) {
+    const p = i * 6; let vx = dir.x, vy = dir.y, vz = dir.z;
+    if (!ortho) { vx = (P[p] + P[p + 3]) / 2 - cp.x; vy = (P[p + 1] + P[p + 4]) / 2 - cp.y; vz = (P[p + 2] + P[p + 5]) / 2 - cp.z; }
+    const s1 = N1[i * 3] * vx + N1[i * 3 + 1] * vy + N1[i * 3 + 2] * vz, s2 = N2[i * 3] * vx + N2[i * 3 + 1] * vy + N2[i * 3 + 2] * vz;
+    if ((s1 < 0) !== (s2 < 0)) for (let j = 0; j < 6; j++) out.push(P[p + j]);
+  }
+  E.silSegs = new Float32Array(out); E.silLine.geometry.dispose();
+  const gm = new THREE.BufferGeometry(); gm.setAttribute("position", new THREE.BufferAttribute(E.silSegs, 3)); E.silLine.geometry = gm;
+}
+function m3Hatch(E) { // section hatching: 45° lines on a light ground, in the model's units (they scale with it)
+  if (E.hatch) return E.hatch;
+  const { THREE } = M3.lib, c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
+  g.fillStyle = "#ece8e1"; g.fillRect(0, 0, 64, 64); g.strokeStyle = "#5d5a55"; g.lineWidth = 7; g.beginPath();
+  for (const o of [-64, 0, 64]) { g.moveTo(o, 64); g.lineTo(o + 64, 0); } g.stroke();
+  const tex = new THREE.CanvasTexture(c); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  return (E.hatch = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...E.capStencil }));
+}
+const m3Fov = (cam) => 2 * Math.atan(24 / (2 * Math.max(4, cam.lens || 50))); // vertical angle of a lens on 35 mm film (24 mm high)
+function m3Frame(E, cam, aspect) { // the whole model in view, the target its centre
+  const f = m3Fov(cam), fh = 2 * Math.atan(Math.tan(f / 2) * aspect), half = Math.min(f, fh) / 2;
+  if (cam.proj !== "p2") return { ...cam, target: [0, 0, 0], dist: E.radius / Math.sin(half) * 1.08 };
+  /* 2-point: the camera looks level and the picture is shifted onto the model, which then sits off the lens axis and
+     looks taller: the nearest distance at which its bounding sphere still fits (up and down, and across) */
+  const e = Math.abs(m3Basis(cam).el), tv = Math.tan(f / 2) / 1.08, th = Math.tan(f / 2) * aspect / 1.08, R = E.radius;
+  const fits = (D) => { const a = Math.asin(Math.min(0.999, R / D)); return e + a < Math.PI / 2 - 0.01 && (Math.tan(e + a) - Math.tan(e - a)) / 2 <= tv && R / (Math.sqrt(Math.max(1e-9, D * D - R * R)) * Math.cos(e)) <= th; };
+  let lo = R * 1.001, hi = R * 400; for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
+  return { ...cam, target: [0, 0, 0], dist: hi };
+}
+const P2_EL = 75 * DEG; // 2-point camera: how far it may look down or up onto the model (the lens shift grows fast beyond)
+function m3Basis(cam) { // camera position and its right / up / forward vectors (world, y up)
+  const lim = cam.proj === "p2" ? P2_EL : 89.9 * DEG, el = Math.max(-lim, Math.min(lim, cam.el)), az = cam.az, t = cam.target;
+  const d = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)], p = [t[0] + d[0] * cam.dist, t[1] + d[1] * cam.dist, t[2] + d[2] * cam.dist];
+  const f = [-d[0], -d[1], -d[2]], r = [Math.cos(az), 0, -Math.sin(az)]; // forward; right = forward × world up, normalised
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]]; // up = right × forward
+  return { p, f, r, u, el };
+}
+// Section: one plane through the model (it turns with the turntable). cut.axis "x" keeps the part below the position
+// (cuts away +X), "-x" the part above; cut.at is the position as a fraction of the model's radius.
+function m3Planes(m, E) {
+  const c = m.cut; if (!c || !c.axis) return [];
+  const { THREE } = M3.lib, a = c.axis.replace("-", ""), s = c.axis[0] === "-" ? 1 : -1, at = (c.at || 0) * E.radius;
+  const n = new THREE.Vector3(a === "x" ? s : 0, a === "y" ? s : 0, a === "z" ? s : 0);
+  return [new THREE.Plane(n, -s * at).applyMatrix4(E.root.matrixWorld)];
+}
+// ── a scene camera from the perspective grid ── "lock to grid": the grid is the camera, models are objects placed in
+// its one scene. From the vanishing points (canvas coordinates): the principal point P (where the camera looks) and the
+// focal length F (canvas units); 3-point: P is the orthocentre of the three; 2-point: on the horizon below cgrid.pp
+// (set when locking); 1-point: P is VP1 and F is cgrid.f. Camera coordinates: x right, y up, z towards you.
+function m3Ortho3(A, B, C) { // the orthocentre: where the altitudes from C and from A meet
+  const e1 = [B[0] - A[0], B[1] - A[1]], e2 = [C[0] - B[0], C[1] - B[1]], det = e1[0] * e2[1] - e1[1] * e2[0]; if (Math.abs(det) < 1e-9) return null;
+  const r1 = C[0] * e1[0] + C[1] * e1[1], r2 = A[0] * e2[0] + A[1] * e2[1];
+  return [(r1 * e2[1] - r2 * e1[1]) / det, (e1[0] * r2 - e2[0] * r1) / det];
+}
+function m3SceneCam() {
+  const t = cgrid.type, V = cgrid.vp, need = "Lock to grid needs a perspective grid: Grid menu → 1-, 2- or 3-point (drag its vanishing points to your sketch), or the camera bar's Grid button.";
+  if (!V || !vpCount(t) || V.length < vpCount(t)) return { err: need };
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]], d2 = (a, b) => a[0] * b[0] + a[1] * b[1];
+  let P, F;
+  if (t === "p3") { P = m3Ortho3(V[0], V[1], V[2]); if (!P) return { err: "These three vanishing points don't make a camera." }; F = Math.sqrt(Math.max(0, -d2(sub(V[0], P), sub(V[1], P)))); }
+  else if (t === "p2") { const h = sub(V[1], V[0]), hl = Math.hypot(h[0], h[1]); if (hl < 1e-9) return { err: need }; const u = [h[0] / hl, h[1] / hl], q = cgrid.pp || [(V[0][0] + V[1][0]) / 2, (V[0][1] + V[1][1]) / 2], k = d2(sub(q, V[0]), u); P = [V[0][0] + u[0] * k, V[0][1] + u[1] * k]; F = Math.sqrt(Math.max(0, -d2(sub(V[0], P), sub(V[1], P)))); }
+  else { P = V[0].slice(); F = cgrid.f || 0; }
+  if (!(F > 1e-9)) return { err: "These vanishing points don't make a camera: VP1 and VP2 must lie on either side of where it looks (the middle of the model's picture). Move one of them further out." };
+  const dir = (p) => { const v = [p[0] - P[0], -(p[1] - P[1]), -F], l = Math.hypot(...v); return v.map((x) => x / l); };
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], nz = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
+  let a1, up;
+  if (t === "p1") { a1 = [1, 0, 0]; up = [0, 1, 0]; } // facing the vanishing point: the model's x runs across, z into the picture
+  else { a1 = dir(V[0]); up = t === "p3" ? dir(V[2]) : cr(a1, dir(V[1])); if (up[1] < 0) up = up.map((x) => -x); }
+  up = nz(up.map((x, i) => x - d3(up, a1) * a1[i])); const a2 = cr(a1, up); // the model's x → VP1, y up, z → VP2 (a proper rotation)
+  return { P, F, a1, up, a2, dir, d3 };
+}
+function m3SceneView(im) { // where a locked model's camera is (model frame) and the window its picture cuts from the scene camera's view
+  const sc = im.model.scene; if (!sc) return null; let S = m3SceneCam(); if (S.err) return null;
+  if (sc.flip) S = { ...S, a1: S.a1.map((v) => -v), a2: S.a2.map((v) => -v) }; // a vanishing point is a direction up to front / back: this model faces the other way (turned 180°)
+  const M = im.m, s = Math.hypot(M[0], M[1]) || 1, x0 = M[4], y0 = M[5], x1 = x0 + s * im.w, y1 = y0 + s * im.h, ax = sc.ax ?? im.w / 2, ay = sc.ay ?? im.h / 2, c = [x0 + s * ax, y0 + s * ay]; // c: where the model's centre is (its anchor in the picture)
+  const D = sc.k / s, X = S.dir(c).map((v) => v * D), w = (v) => [S.a1[0] * v[0] + S.a1[1] * v[1] + S.a1[2] * v[2], S.up[0] * v[0] + S.up[1] * v[1] + S.up[2] * v[2], S.a2[0] * v[0] + S.a2[1] * v[1] + S.a2[2] * v[2]]; // camera → model frame
+  return { S, s, D, c, X, pos: w(X.map((v) => -v)), right: w([1, 0, 0]), upC: w([0, 1, 0]), back: w([0, 0, 1]), depth: -X[2], fr: [(x0 - S.P[0]) / S.F, (x1 - S.P[0]) / S.F, -(y0 - S.P[1]) / S.F, -(y1 - S.P[1]) / S.F], tanHalf: (y1 - y0) / 2 / S.F };
+}
+// A locked model's picture turned (Select's round handle, Rotate, ↻ 90°): the model turns in the scene instead — about its
+// vertical, as the turn slider does, clockwise on screen = clockwise seen from above — and the picture stays upright with
+// the model where it was taken to. m0 / spin0: where the gesture began (each step is worked out from there).
+function m3SceneNorm(im, m0 = null, spin0 = null) {
+  const m = im.model; if (!m || !m.scene) return false; const M = im.m, a = Math.atan2(M[1], M[0]) - (m0 ? Math.atan2(m0[1], m0[0]) : 0);
+  if (Math.abs(Math.atan2(M[1], M[0])) < 1e-9) return false;
+  const s = Math.hypot(M[0], M[1]) || 1, ax = m.scene.ax ?? im.w / 2, ay = m.scene.ay ?? im.h / 2, c = [M[0] * ax + M[2] * ay + M[4], M[1] * ax + M[3] * ay + M[5]];
+  let sp = (spin0 ?? m.spin ?? 0) - a * 180 / Math.PI; sp = ((sp + 180) % 360 + 360) % 360 - 180;
+  im.m = [s, 0, 0, s, c[0] - s * ax, c[1] - s * ay]; im.model = { ...m, spin: Math.round(sp * 100) / 100 }; return true;
+}
+function m3SceneFit(im) { // a locked model's picture fitted round where it now shows (far off-centre the perspective stretches it), the model staying put
+  const sc = im.model.scene, E = M3.cache.get(im.model.mid); if (!sc || !E) return false; const SV = m3SceneView(im); if (!SV) return false;
+  const { S, X, s, c } = SV, R = E.radius; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  if (!E.bb) { const { THREE } = M3.lib, r0 = E.root.rotation.y; E.root.rotation.set(0, 0, 0); E.root.updateMatrixWorld(true); E.bb = new THREE.Box3(); for (const { o } of E.meshes) E.bb.union(new THREE.Box3().setFromObject(o)); E.root.rotation.y = r0; E.root.updateMatrixWorld(true); } // its box (model frame, unturned), once
+  const b = E.bb, pad = R * 0.03, sp = (im.model.spin || 0) * DEG, cs = Math.cos(sp), sn = Math.sin(sp);
+  for (const wx of [b.min.x - pad, b.max.x + pad]) for (const wy of [b.min.y - pad, b.max.y + pad]) for (const wz of [b.min.z - pad, b.max.z + pad]) {
+    const tx = cs * wx + sn * wz, tz = -sn * wx + cs * wz, Y = [0, 1, 2].map((i) => S.a1[i] * tx + S.up[i] * wy + S.a2[i] * tz + X[i]), zz = -Y[2]; // turned with the turntable, into camera coordinates
+    if (zz < R * 0.05) return false; const x = S.P[0] + S.F * Y[0] / zz, y = S.P[1] - S.F * Y[1] / zz; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  let w = Math.ceil((x1 - x0) / s), h = Math.ceil((y1 - y0) / s); const big = 4096 / Math.max(w, h); if (big < 1) { w = Math.floor(w * big); h = Math.floor(h * big); x0 = c[0] - (c[0] - x0) * big; y0 = c[1] - (c[1] - y0) * big; } // (very close: the part round it)
+  w = Math.max(64, w); h = Math.max(64, h);
+  const ax = (c[0] - x0) / s, ay = (c[1] - y0) / s, M = im.m;
+  if (Math.abs(w - im.w) < 2 && Math.abs(h - im.h) < 2 && Math.abs(x0 - M[4]) < s * 2 && Math.abs(y0 - M[5]) < s * 2) return false;
+  im.w = w; im.h = h; im.m = [s, 0, 0, s, x0, y0]; im.model = { ...im.model, scene: { ...sc, ax, ay } }; im._cb = null; return true;
+}
+function m3Setup(im, scale) { // the scene and camera for one model as it is now (the library and the model must be loaded)
+  const { THREE } = M3.lib, E = M3.cache.get(im.model.mid), m = im.model, cam = m.cam;
+  const w = Math.max(16, Math.round(im.w * scale)), h = Math.max(16, Math.round(im.h * scale)), aspect = im.w / im.h;
+  const R = M3.renderer || (M3.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, stencil: true }));
+  R.localClippingEnabled = true; R.setPixelRatio(1); R.setSize(w, h, false); R.setClearColor(0x000000, 0);
+  const SV = m.scene ? m3SceneView(im) : null; // locked to the grid: the scene camera's window
+  const B = SV ? { p: SV.pos, r: SV.right, u: SV.upC, el: 0 } : m3Basis(cam), rad = E.radius, dc = SV ? Math.max(1e-6, SV.depth) : cam.proj === "p2" ? Math.max(1e-6, B.p[0] * Math.sin(cam.az) + B.p[2] * Math.cos(cam.az)) : Math.hypot(...B.p); // near and far hug the model: depth stays precise (snapping); 2-point: its depth along the level view
+  let C, near, far;
+  if (SV) { near = Math.max(1e-4, dc / 200, dc - rad * 1.6); far = dc + rad * 1.6; C = new THREE.PerspectiveCamera(50, aspect, near, far); }
+  else if (cam.proj === "ortho") { const hh = cam.dist * Math.tan(m3Fov(cam) / 2); near = dc - rad * 1.6; far = dc + rad * 1.6; C = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, near, far); }
+  else { near = Math.max(1e-4, dc / 200, dc - rad * 1.6); far = dc + rad * 1.6; C = new THREE.PerspectiveCamera(m3Fov(cam) / DEG, aspect, near, far); }
+  C.position.set(...B.p); C.up.set(0, 1, 0);
+  if (SV) {
+    C.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...SV.right), new THREE.Vector3(...SV.upC), new THREE.Vector3(...SV.back))); C.updateMatrixWorld(true);
+    const [l, r, t, b] = SV.fr; C.projectionMatrix.makePerspective(l * near, r * near, t * near, b * near, near, far); C.projectionMatrixInverse.copy(C.projectionMatrix).invert();
+  } else if (cam.proj === "p2") { /* 2-point: the camera looks level (verticals stay vertical) and the picture shifts up or down onto the model, like an architectural camera's rising front */
+    C.lookAt(cam.target[0], B.p[1], cam.target[2]); C.updateMatrixWorld(true); C.updateProjectionMatrix();
+    C.projectionMatrix.elements[9] -= Math.tan(B.el) / Math.tan(m3Fov(cam) / 2); C.projectionMatrixInverse.copy(C.projectionMatrix).invert();
+  } else { C.lookAt(...cam.target); if (cam.roll) C.rotateZ(cam.roll); }
+  C.updateMatrixWorld(true);
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x77746e, 1.25));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2), la = (m.light ?? 135) * DEG, lx = Math.cos(la), ly = Math.sin(la); // the light: around the view (135° = upper left), from the camera's side
+  const kd = SV ? SV.D : cam.dist, kt = SV ? [0, 0, 0] : cam.target;
+  key.position.set(...[0, 1, 2].map((i) => B.p[i] + (B.r[i] * lx + B.u[i] * ly) * kd * 1.3)); key.target.position.set(...kt); scene.add(key, key.target);
+  E.root.rotation.set(0, (m.spin || 0) * DEG, 0); scene.add(E.root); E.root.updateMatrixWorld(true);
+  const planes = m3Planes(m, E), c = m.cut, cut = !!(c && c.axis), capOn = cut && (m.cap || "solid") !== "off";
+  for (const w of E.writers) w.visible = capOn;
+  E.cap.visible = capOn; E.cutLine.visible = cut;
+  if (cut) {
+    const a = c.axis.replace("-", ""), at = (c.at || 0) * E.radius, s = 2.6 * E.radius; // the cap plane covers the whole model (it is centred on it)
+    E.cap.position.set(a === "x" ? at : 0, a === "y" ? at : 0, a === "z" ? at : 0); E.cap.rotation.set(a === "y" ? -Math.PI / 2 : 0, a === "x" ? Math.PI / 2 : 0, 0); E.cap.scale.set(s, s, 1);
+    E.cap.material = m.cap === "hatch" ? m3Hatch(E) : E.capMat;
+    if (m.cap === "hatch") E.hatch.map.repeat.set(s / (E.radius * 0.05), s / (E.radius * 0.05));
+    const segs = m3Contour(E, c);
+    if (E.cutLine.userData.key !== E.cutKey) { E.cutLine.geometry.dispose(); const gm = new THREE.BufferGeometry(); gm.setAttribute("position", new THREE.BufferAttribute(segs, 3)); E.cutLine.geometry = gm; E.cutLine.userData.key = E.cutKey; }
+    E.root.updateMatrixWorld(true);
+  }
+  E.clay.clippingPlanes = E.depth.clippingPlanes = E.line.clippingPlanes = E.sBack.clippingPlanes = E.sFront.clippingPlanes = planes;
+  for (const { mat } of E.meshes) for (const x of [].concat(mat)) if (x) x.clippingPlanes = planes;
+  try { m3Sil(E, C, !SV && cam.proj === "ortho"); } catch (e) { console.warn("3D silhouettes:", e); E.silSegs = null; }
+  return { THREE, R, scene, C, E, w, h, planes, near, far, ortho: !SV && cam.proj === "ortho", tanHalf: SV ? SV.tanHalf : Math.tan(m3Fov(cam) / 2) };
+}
+function m3RenderNow(im, scale = 1) { // → a canvas with the model as the camera sees it; full size also finds its snap points
+  const S = m3Setup(im, scale), { R, scene, C, E, w, h } = S, st = im.model.style || "clay";
+  const out = document.createElement("canvas"); out.width = w; out.height = h; const g = out.getContext("2d");
+  const pass = (look) => { for (const { o, mat } of E.meshes) o.material = look === "color" ? mat : look === "edges" ? E.depth : E.clay; for (const e of E.edges) e.visible = look === "edges"; E.silLine.visible = look === "edges"; R.render(scene, C); };
+  const thick = () => { const k = Math.max(1, Math.round(scale * im.w / 2048 * 1.7)); for (const [ox, oy] of [[0, 0], [k, 0], [-k, 0], [0, k], [0, -k]]) g.drawImage(R.domElement, ox, oy); }; // WebGL lines are 1 px: laid a px apart, they read as a pen line
+  if (st === "edges") { pass("edges"); thick(); }
+  else if (st === "ghost") { pass("clay"); g.globalAlpha = 0.4; g.drawImage(R.domElement, 0, 0); pass("edges"); g.globalAlpha = 0.85; thick(); g.globalAlpha = 1; } // faded clay, its edges on top
+  else if (st === "texedges") { pass("color"); g.drawImage(R.domElement, 0, 0); pass("edges"); thick(); } // its textures with its edges (and silhouettes) on top, to trace
+  else { pass(st); g.drawImage(R.domElement, 0, 0); }
+  if (scale === 1) { try { im.snap = m3SnapCompute(im, S); } catch (e) { console.warn("3D snap points:", e); im.snap = { pts: [], segs: [] }; } }
+  scene.remove(E.root); return out;
+}
+
+// ── snapping to the model ── its sharp edges' corners and the edges themselves, where the camera sees them: a depth
+// picture (1024 px wide) says what is in front, so corners and edges behind the model are left out. In the picture's
+// pixels (im.snap), placed on the canvas by the picture's position (snapTargets → m3SnapTargets).
+function m3SnapCompute(im, S) {
+  const { THREE, R, scene, C, E, planes, near, far, ortho } = S, w = 1024, h = Math.max(16, Math.round(1024 * im.h / im.w));
+  if (!M3.rt || M3.rt.width !== w || M3.rt.height !== h) { if (M3.rt) M3.rt.dispose(); M3.rt = new THREE.WebGLRenderTarget(w, h, { stencilBuffer: true }); }
+  const dm = M3.dm || (M3.dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }));
+  dm.clippingPlanes = planes;
+  for (const { o } of E.meshes) o.material = dm; for (const e of E.edges) e.visible = false;
+  const capMat = E.cap.material, lineOn = E.cutLine.visible; E.cap.material = E.capDepth; E.cutLine.visible = false; const silOn = E.silLine.visible; E.silLine.visible = false;
+  R.setRenderTarget(M3.rt); R.setClearColor(0xffffff, 1); R.clear(); R.render(scene, C);
+  const px = new Uint8Array(w * h * 4); R.readRenderTargetPixels(M3.rt, 0, 0, w, h, px); R.setRenderTarget(null); R.setClearColor(0x000000, 0);
+  E.cap.material = capMat; E.cutLine.visible = lineOn; E.silLine.visible = silOn;
+  const UF = [1 / 16777216, 1 / 65536, 1 / 256, 1].map((f) => f * 255 / 256 / 255); // three's RGBA depth packing
+  const lin = (d) => ortho ? near + d * (far - near) : 2 * near * far / (far + near - (2 * d - 1) * (far - near)); // depth → distance along the view
+  const zAt = (x, y) => { let best = -Infinity; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const X = Math.max(0, Math.min(w - 1, x + i)), Y = Math.max(0, Math.min(h - 1, y + j)), k = ((h - 1 - Y) * w + X) * 4; const d = px[k] * UF[0] + px[k + 1] * UF[1] + px[k + 2] * UF[2] + px[k + 3] * UF[3]; if (d > best) best = d; } return lin(best); }; /* the farthest of the 9 px: a point on an outline (where a round surface turns away, its neighbours much nearer) or next to the background is seen; hidden means behind all of them */
+  const tol = E.radius * 0.008, v = new THREE.Vector3(), sx = im.w / w, sy = im.h / h;
+  if (E.dense === undefined) E.dense = E.meshes.reduce((n, { o }) => n + (o.geometry.index ? o.geometry.index.count : (o.geometry.getAttribute("position") || { count: 0 }).count) / 3, 0) > 150000;
+  if (E.dense) return m3Outline(px, w, h, UF, lin, E.radius, ortho ? 2 * S.C.top / h : 2 * S.tanHalf / h, ortho, sx, sy); /* a dense mesh (a scan): its creases are noise — snap to the outline it shows instead */
+  const proj = (p) => { v.copy(p).project(C); if (Math.abs(v.x) > 1 || Math.abs(v.y) > 1 || v.z < -1 || v.z > 1) return null; const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h; return { x, y, vis: lin(v.z * 0.5 + 0.5) <= zAt(Math.round(x), Math.round(y)) + tol }; };
+  const pts = [], segs = [], lines = [], V = new Map(), K = [], q = 1e-4 * E.radius; let n = 0; // V: each edge end once (3D) with the directions of its edges; K: every edge piece by its ends (+ seen or not)
+  const key = (P3) => `${Math.round(P3.x / q)},${Math.round(P3.y / q)},${Math.round(P3.z / q)}`;
+  const addSeg = (a, b) => { // one piece of an edge, silhouette or section line (world coordinates)
+    if (a.distanceTo(b) < q || K.length >= 3 * 48000) return;
+    const A = proj(a), Bp = proj(b), M = proj(a.clone().add(b).multiplyScalar(0.5)); if (!A || !Bp) return;
+    const ka = key(a), kb = key(b); if (ka === kb) return;
+    for (const [k, P3, P2, Q3] of [[ka, a, A, b], [kb, b, Bp, a]]) { let r = V.get(k); if (!r) { if (V.size >= 40000) continue; r = { x: P2.x * sx, y: P2.y * sy, vis: P2.vis, d: [] }; V.set(k, r); } if (r.d.length < 3) r.d.push(Q3.clone().sub(P3).normalize()); }
+    const vis = !!(M && M.vis && (A.vis || Bp.vis)) && segs.length < 48000;
+    if (vis) segs.push(A.x * sx, A.y * sy, Bp.x * sx, Bp.y * sy);
+    K.push(ka, kb, vis ? 1 : 0);
+  };
+  for (const e of E.edges) {
+    const pos = e.geometry.getAttribute("position"); if (!pos) continue;
+    for (let i = 0; i + 1 < pos.count && n < 40000; i += 2, n += 2) {
+      const a = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(e.matrixWorld), b = new THREE.Vector3().fromBufferAttribute(pos, i + 1).applyMatrix4(e.matrixWorld);
+      let cut = false; // an edge through the section ends on it: that end is a corner of the section
+      for (const P of planes) { const da = P.distanceToPoint(a), db = P.distanceToPoint(b); if (da < 0 && db < 0) { cut = true; break; } if (da < 0) a.lerp(b, da / (da - db)); else if (db < 0) b.lerp(a, db / (db - da)); }
+      if (!cut) addSeg(a, b);
+    }
+  }
+  const ok = (p) => planes.every((P) => P.distanceToPoint(p) >= -1e-6 * E.radius);
+  for (const cs of [E.cutLine.visible && E.cutSegs, E.silSegs]) if (cs) for (let i = 0; i + 5 < cs.length; i += 6) {
+    const a = new THREE.Vector3(cs[i], cs[i + 1], cs[i + 2]).applyMatrix4(E.root.matrixWorld), b = new THREE.Vector3(cs[i + 3], cs[i + 4], cs[i + 5]).applyMatrix4(E.root.matrixWorld);
+    if (ok(a) && ok(b)) addSeg(a, b);
+  }
+  // Corners: only where the model has one — an end where 1 or 3+ lines meet (also where a silhouette, the outline of a
+  // round part, meets a rim), or where two turn by more than 30°. The points along a curved edge (its tessellation) aren't.
+  const adj = new Map(); for (let i = 0; i < K.length; i += 3) for (const k of [K[i], K[i + 1]]) { const l = adj.get(k); if (l) l.push(i); else adj.set(k, [i]); }
+  const deg = (k) => (adj.get(k) || []).length;
+  const corner = (k) => { const r = V.get(k); return !!r && (deg(k) !== 2 || r.d.length < 2 || r.d[0].dot(r.d[1]) > -0.866); };
+  const through = (k) => { const r = V.get(k); return !!r && deg(k) === 2 && r.d.length === 2 && r.d[0].dot(r.d[1]) < -0.9997; }; // straight on (within 1.4°): the same line
+  for (const [k, r] of V) if (r.vis && corner(k) && pts.length < 12000) pts.push(r.x, r.y);
+  // Straight lines: runs of pieces going straight on, from a corner to a corner, seen whole. Only these give the Line
+  // tool's extensions and parallels, and a middle to snap to — a curved edge's pieces sent lines off at random angles.
+  const seen = new Uint8Array(K.length / 3);
+  for (let i = 0; i < K.length; i += 3) {
+    if (seen[i / 3]) continue; seen[i / 3] = 1; let vis = K[i + 2]; const ends = [];
+    for (const k0 of [K[i], K[i + 1]]) {
+      let k = k0, from = i;
+      while (through(k)) { const l = adj.get(k), j = l[0] === from ? l[1] : l[0]; if (seen[j / 3]) break; seen[j / 3] = 1; vis &= K[j + 2]; k = K[j] === k ? K[j + 1] : K[j]; from = j; }
+      ends.push(k);
+    }
+    if (vis && ends[0] !== ends[1] && corner(ends[0]) && corner(ends[1]) && lines.length < 24000) { const r0 = V.get(ends[0]), r1 = V.get(ends[1]); lines.push(r0.x, r0.y, r1.x, r1.y); }
+  }
+  return { pts, segs, lines };
+}
+// The outline a dense model (a 3D scan) shows, from the depth picture: where it meets the background and where its depth
+// jumps (a chair leg in front of the floor). Traced along pixel edges, smoothed into straight pieces (1.2 px); corners
+// where it turns sharply or lines meet; straight lines (the Line tool's extensions) where a long piece has corners at both ends.
+function m3Outline(px, w, h, UF, lin, rad, foot, ortho, sx, sy) {
+  const N = w * h, Z = new Float32Array(N), F = new Uint8Array(N);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = ((h - 1 - y) * w + x) * 4, d = px[k] * UF[0] + px[k + 1] * UF[1] + px[k + 2] * UF[2] + px[k + 3] * UF[3]; if (d < 0.99995) { F[y * w + x] = 1; Z[y * w + x] = lin(d); } }
+  const minJ = rad * 0.02, jump = (a, b) => Math.abs(Z[a] - Z[b]) > Math.max(minJ, 25 * foot * (ortho ? 1 : Math.min(Z[a], Z[b]))); // more than a surface at a 2° graze would step
+  const W1 = w + 1, NV = W1 * (h + 1), adj = new Map(), add = (a, b) => { let l = adj.get(a); if (!l) adj.set(a, (l = [])); l.push(b); l = adj.get(b); if (!l) adj.set(b, (l = [])); l.push(a); };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x;
+    if (x + 1 < w && (F[i] !== F[i + 1] || (F[i] && jump(i, i + 1)))) add(y * W1 + x + 1, (y + 1) * W1 + x + 1);
+    if (y + 1 < h && (F[i] !== F[i + w] || (F[i] && jump(i, i + w)))) add((y + 1) * W1 + x, (y + 1) * W1 + x + 1);
+  }
+  const seen = new Set(), ek = (a, b) => (a < b ? a * NV + b : b * NV + a), chains = [];
+  const walk = (a, b) => { const P = [a, b]; seen.add(ek(a, b)); let prev = a, cur = b; for (;;) { const nb = adj.get(cur); if (nb.length !== 2) break; const nx = nb[0] === prev ? nb[1] : nb[0]; if (seen.has(ek(cur, nx))) break; seen.add(ek(cur, nx)); P.push(nx); prev = cur; cur = nx; } return P; };
+  for (const [v, nb] of adj) if (nb.length !== 2) for (const u of nb) if (!seen.has(ek(v, u))) chains.push(walk(v, u));
+  for (const [v, nb] of adj) for (const u of nb) if (!seen.has(ek(v, u))) chains.push(walk(v, u)); // closed outlines
+  const pts = [], segs = [], lines = [], cs = new Set(), corner = (x, y) => { const k = Math.round(x / 3) + "," + Math.round(y / 3); if (cs.has(k) || pts.length >= 12000) return; cs.add(k); pts.push(x * sx, y * sy); };
+  for (const C of chains) {
+    if (C.length < 30) continue; // specks and holes (a scan's noise)
+    const Q = C.map((v) => [v % W1, (v / W1) | 0]), n = Q.length, keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+    const st = [[0, n - 1]];
+    while (st.length) { const [a, b] = st.pop(); if (b - a < 2) continue; const [ax, ay] = Q[a], [bx, by] = Q[b], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy; let md = -1, mi = -1;
+      for (let i = a + 1; i < b; i++) { const [x, y] = Q[i]; let d; if (!L2) d = Math.hypot(x - ax, y - ay); else { const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)); d = Math.hypot(x - ax - t * dx, y - ay - t * dy); } if (d > md) { md = d; mi = i; } }
+      if (md > 1.2) { keep[mi] = 1; st.push([a, mi], [mi, b]); } }
+    const P = Q.filter((_, i) => keep[i]), closed = C[0] === C[C.length - 1], m = P.length;
+    const len = (i) => Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]);
+    const turn = (k) => { if (k <= 0 || k >= m - 1) { if (!closed) return 180; k = 0; const a = P[m - 2], b = P[0], c = P[1]; return ang(a, b, c); } return ang(P[k - 1], P[k], P[k + 1]); };
+    const ang = (a, b, c) => { const u = [b[0] - a[0], b[1] - a[1]], v2 = [c[0] - b[0], c[1] - b[1]], l = Math.hypot(...u) * Math.hypot(...v2); return l ? Math.acos(Math.max(-1, Math.min(1, (u[0] * v2[0] + u[1] * v2[1]) / l))) * 180 / Math.PI : 0; };
+    if (!closed) { if (adj.get(C[0]).length > 2) corner(P[0][0], P[0][1]); if (adj.get(C[C.length - 1]).length > 2) corner(P[m - 1][0], P[m - 1][1]); } // where outlines meet
+    for (let k = 0; k < m - 1 && segs.length < 48000; k++) {
+      segs.push(P[k][0] * sx, P[k][1] * sy, P[k + 1][0] * sx, P[k + 1][1] * sy);
+      if (k > 0 && turn(k) > 55 && len(k - 1) >= 5 && len(k) >= 5) corner(P[k][0], P[k][1]);
+      if (len(k) >= 12 && turn(k) > 20 && turn(k + 1) > 20 && lines.length < 24000) lines.push(P[k][0] * sx, P[k][1] * sy, P[k + 1][0] * sx, P[k + 1][1] * sy);
+    }
+  }
+  return { pts, segs, lines, outline: true };
+}
+// A layer with paint (or plain pictures) and 3D models: the models move to a 3D layer of their own just below it, under
+// its name; the paint layer is renamed "… paint". One undo step. The camera grid follows the model to its new layer.
+function m3SplitLayer(L) {
+  const A = imgsOf(L), M = A.filter((x) => x.model); if (!M.length || isModelLayer(L)) return;
+  const idx = layers.indexOf(L), from = imgCopy(L), name = L.name, act = active;
+  const nid = addLayer(name, false, idx, "paint"), P = layerOf(nid);
+  Object.assign(P, { opacity: L.opacity, blend: L.blend, g: L.g, visible: L.visible, locked: L.locked });
+  P.imgs = M.map((x) => ({ ...x, m: x.m.slice() })); L.imgs = A.filter((x) => !x.model);
+  const add = { t: "layerAdd", id: nid, index: idx, snap: P }, im = { t: "imgs", layer: L.id, label: "3D model to its own layer", from, to: imgCopy(L) };
+  const ren = { t: "layerProp", id: L.id, from: { name }, to: { name: `${name} paint` } }; L.name = `${name} paint`;
+  push({ t: "multi", layer: nid, cmds: [add, im, ren] });
+  if (cgrid.link && cgrid.link.layer === L.id && M.some((x) => x.id === cgrid.link.img)) { cgrid.link = { layer: nid, img: cgrid.link.img }; M3.gridKey = null; }
+  if (pxSel && pxSel.layer === L.id && M.some((x) => x.id === pxSel.id)) pxSel = { ...pxSel, layer: nid };
+  docVer++; setActive(act === L.id ? L.id : act); layersPanel(); changed(); draw();
+  toast(`The 3D model is now on its own layer “${name}”; the paint stays on “${name} paint” above it. Undo puts them together again.`);
+}
+// Locked models are drawn again when the grid or their picture changes (moved, scaled, undo): half size while a vanishing
+// point or the picture is being dragged, full size after.
+function m3SceneSync() {
+  const gk = JSON.stringify([cgrid.type, cgrid.vp, cgrid.pp, cgrid.f]), half = !!(live && (live.kind === "canvasH" || live.kind === "imgxf" || live.kind === "pxedit"));
+  for (const L of layers) {
+    if (L.kind !== "paint" || !shown(L)) continue;
+    for (const im of imgsOf(L)) {
+      const m = im.model; if (!m || !m.scene || im.q || im.lat) continue;
+      if (live && live.kind === "cam3d" && live.im === im) continue; // (the Camera drag renders it itself)
+      if (!M3.lib || !M3.cache.get(m.mid)) { if (!im._scLoad) { im._scLoad = true; m3Lib().then(() => m3Entry(m)).then(() => { im._scLoad = false; draw(); }).catch(() => { im._scLoad = false; }); } continue; }
+      if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneNorm(im); // (a turned picture from before: the model turns instead)
+      if (!m3SceneView(im)) continue; // (no usable perspective grid now: it keeps its last picture)
+      if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneFit(im); // (not while the picture itself is being dragged: after)
+      const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap]) + (half ? "h" : "");
+      if (im._scKey === key) continue;
+      try { im.src = m3RenderNow(im, half ? 0.5 : 1); if (!half) im.data = null; im._scKey = key; docVer++; } catch (e) { console.warn("3D scene:", e); }
+    }
+  }
+}
+// Lock to grid. If the grid follows a model's camera, it is frozen as the scene camera first (that model keeps its look);
+// otherwise (a grid you set up, "match my grid") the model takes the grid's camera. The model's distance is kept as
+// k = distance × picture scale: a bigger picture is a closer model (Scale), a moved picture moves it across the view.
+function m3GridFreeze() { // the grid that follows a model's camera becomes a fixed one (its camera's centre and focal length kept)
+  const k = cgrid.link; if (!k) return; const L = layerOf(k.layer), im = L && imgsOf(L).find((x) => x.id === k.img); cgrid.link = null; if (!im || !im.model) return;
+  const cam = im.model.cam; if (cam.proj === "ortho") return;
+  const B = m3Basis(cam), fpx = im.h / 2 / Math.tan(m3Fov(cam) / 2), M = im.m, s = Math.hypot(M[0], M[1]), sh = cam.proj === "p2" ? Math.tan(B.el) * fpx : 0, x = im.w / 2, y = im.h / 2 - sh;
+  cgrid.pp = [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]]; cgrid.f = fpx * s;
+}
+function m3Lock(T) {
+  const im = T.im, cam = im.model.cam, M = im.m, s = Math.hypot(M[0], M[1]) || 1, own = !!(cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === im.id);
+  if (own && cam.proj === "ortho") { toast("Ortho has no vanishing points to lock to: switch the camera to Persp or 2-Point first."); camUI(); return; }
+  if (cgrid.link) m3GridFreeze();
+  if (!own) { const c = [M[0] * im.w / 2 + M[2] * im.h / 2 + M[4], M[1] * im.w / 2 + M[3] * im.h / 2 + M[5]]; if (!cgrid.pp) cgrid.pp = c; if (!cgrid.f) cgrid.f = s * im.h / 2 / Math.tan(m3Fov(cam) / 2); }
+  const S = m3SceneCam(); if (S.err) { toast(S.err); camUI(); return; }
+  const B = m3Basis(cam), k = Math.hypot(...B.p) * s; let flip = false;
+  if (own) { // keep the model as it looked: is its x axis the grid's direction to VP1, or the opposite one?
+    const f = cam.proj === "p2" ? [-Math.sin(cam.az), 0, -Math.cos(cam.az)] : B.f, u = cam.proj === "p2" ? [0, 1, 0] : B.u, sp = (im.model.spin || 0) * DEG, X = [Math.cos(sp), 0, -Math.sin(sp)];
+    const xc = [S.d3(X, B.r), S.d3(X, u), -S.d3(X, f)], q = S.a1.map((v, i) => Math.cos(sp) * v - Math.sin(sp) * S.a2[i]); flip = S.d3(xc, q) < 0;
+  }
+  try { canvasUI(); } catch {}
+  m3Change(own ? "lock to grid" : "match the grid", (m) => { m.scene = flip ? { k, flip: true } : { k }; return m; }, T).then(() => toast(own ? "Locked to the grid: drag it to move it across the view (its perspective follows), Shift-drag to slide it along the ground, Alt-drag for closer / further. Drag a vanishing point to change the view of every locked model." : "The model now matches your grid: its edges run to the vanishing points. Drag it to place it in the scene (Shift: along the ground, Alt: closer / further)."));
+}
+function m3Unlock(T) { // back to its own camera, seen from where the scene camera saw it
+  const SV = m3SceneView(T.im);
+  m3Change("unlock from grid", (m) => { delete m.scene; if (SV) { const p = SV.pos, d = Math.hypot(...p) || 1; m.cam = { ...m.cam, proj: "persp", az: Math.atan2(p[0], p[2]), el: Math.asin(Math.max(-1, Math.min(1, p[1] / d))), dist: d, target: [0, 0, 0], roll: 0, lens: Math.max(8, Math.min(400, 12 / SV.tanHalf)) }; } return m; }, T);
+}
+function m3SnapEnsure(im) { // a drawing just opened: find the snap points once the model is read
+  if (im._snapBusy || im.snap) return; im._snapBusy = true;
+  m3Lib().then(() => m3Entry(im.model)).then(() => { const S = m3Setup(im, 1); try { im.snap = m3SnapCompute(im, S); } finally { S.scene.remove(S.E.root); } draw(); }).catch(() => {}).finally(() => { im._snapBusy = false; });
+}
+function m3SnapTargets(P, S, ST) { // the models on the visible layers: their corners (and edge middles) to snap to, their edges to snap onto and run along
+  if (prefs.snapModel === false) return; // the Snap menu's "3D models" switch
+  for (const L of layers) {
+    if (L.kind !== "paint" || !shown(L)) continue;
+    for (const im of imgsOf(L)) {
+      if (!im.model || im.q || im.lat) continue;
+      if (!im.snap) { m3SnapEnsure(im); continue; }
+      const m = im.m, key = m.join(), c = im._snapW;
+      let W = c && c.key === key && c.snap === im.snap ? c : null;
+      if (!W) {
+        const X = (x, y) => m[0] * x + m[2] * y + m[4], Y = (x, y) => m[1] * x + m[3] * y + m[5], sp = im.snap, pp = [], ss = [], ln = [], mid = [];
+        const tr = (src, out) => { for (let i = 0; i + 3 < src.length; i += 4) out.push(X(src[i], src[i + 1]), Y(src[i], src[i + 1]), X(src[i + 2], src[i + 3]), Y(src[i + 2], src[i + 3])); };
+        for (let i = 0; i < sp.pts.length; i += 2) pp.push({ x: X(sp.pts[i], sp.pts[i + 1]), y: Y(sp.pts[i], sp.pts[i + 1]), k: "corner", m3: true });
+        tr(sp.segs, ss); tr(sp.lines || [], ln);
+        for (let j = 0; j < ln.length; j += 4) mid.push({ x: (ln[j] + ln[j + 2]) / 2, y: (ln[j + 1] + ln[j + 3]) / 2, k: "midpoint", m3: true, len: Math.hypot(ln[j + 2] - ln[j], ln[j + 3] - ln[j + 1]) });
+        W = im._snapW = { key, snap: im.snap, pp, ss, ln, mid };
+      }
+      for (const p of W.pp) P.push(p);
+      for (const p of W.mid) if (p.len * view.s > 24) P.push(p);
+      for (const x of W.ss) S.push(x); // every edge, outline and section line: to snap onto and run along
+      for (const x of W.ln) ST.push(x); // only straight lines (corner to corner): extensions and parallels for the Line tool
+    }
+  }
+}
+
+// ── the perspective grid from the camera ── the vanishing points of the model's three axes (they turn with the
+// turntable), placed on the canvas by the picture's position: 3-point when the camera looks up or down, 2-point when
+// it is level (verticals stay vertical), 1-point when it looks straight at a side. Orthographic views have none.
+function m3Vps(im) {
+  const m = im.model, cam = m.cam; if (im.q || im.lat) return null;
+  let B = m3Basis(cam), sh = 0; const fpx = im.h / 2 / Math.tan(m3Fov(cam) / 2), s = (m.spin || 0) * DEG, lim = 40 * im.h, M = im.m;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], W = (p) => [M[0] * p[0] + M[2] * p[1] + M[4], M[1] * p[0] + M[3] * p[1] + M[5]];
+  const nrm = (v) => { const l = Math.hypot(v[0], v[1]); return l > 1e-12 ? [v[0] / l, v[1] / l] : null; }, lin = (v) => nrm([M[0] * v[0] + M[2] * v[1], M[1] * v[0] + M[3] * v[1]]);
+  const axes = [[Math.cos(s), 0, -Math.sin(s)], [Math.sin(s), 0, Math.cos(s)], [0, 1, 0]], up = lin([0, 1]); // the model's axes (turned with the turntable); the picture's vertical on the canvas
+  if (cam.proj === "ortho") { /* no vanishing points: parallel lines along the model's axes, through its centre */
+    const hh = cam.dist * Math.tan(m3Fov(cam) / 2), k = im.h / 2 / hh, o = cam.target.map((v) => -v);
+    const ax = axes.map((d) => { const x = dot(d, B.r), y = -dot(d, B.u); return Math.hypot(x, y) < 0.12 ? null : lin([x, y]); }).filter(Boolean);
+    return ax.length ? { type: "axo", ax, o: W([im.w / 2 + dot(o, B.r) * k, im.h / 2 - dot(o, B.u) * k]), up } : null;
+  }
+  if (cam.proj === "p2") { B = { ...B, f: [-Math.sin(cam.az), 0, -Math.cos(cam.az)], u: [0, 1, 0] }; sh = Math.tan(B.el) * fpx; } // level camera, picture shifted onto the model
+  const vp = axes.map((d) => {
+    const z = dot(d, B.f); if (Math.abs(z) < 1e-9) return null;
+    const x = im.w / 2 + fpx * dot(d, B.r) / z, y = im.h / 2 - fpx * dot(d, B.u) / z - sh;
+    return Math.hypot(x - im.w / 2, y - im.h / 2) > lim ? null : W([x, y]);
+  });
+  const [vx, vz, vy] = vp;
+  if (vx && vz) return vy ? { type: "p3", vp: [vx, vz, vy] } : { type: "p2", vp: [vx, vz], up };
+  return vx || vz ? { type: "p1", vp: [vx || vz], up } : null;
+}
+function m3GridSync() { // called before each frame: the grid follows its model's camera and picture
+  let k = cgrid.link; if (!k) return;
+  if (pxSel && pxSel.kind === "img" && (pxSel.layer !== k.layer || pxSel.id !== k.img)) { /* "3D model" grid: it follows the model you tap (Camera) or select */
+    const L2 = layerOf(pxSel.layer), im2 = L2 && shown(L2) && imgsOf(L2).find((x) => x.id === pxSel.id);
+    if (im2 && im2.model && !im2.model.scene) { k = cgrid.link = { layer: L2.id, img: im2.id }; M3.gridKey = null; try { camUI(); } catch {} }
+  }
+  const L = layerOf(k.layer), im = L && imgsOf(L).find((x) => x.id === k.img);
+  if (!im || !im.model || im.model.scene) { cgrid.link = null; return; } // (a model locked to the grid follows it, it can't drive it)
+  const key = JSON.stringify([im.model.cam, im.model.spin || 0, im.m, im.w, im.h]); if (key === M3.gridKey) return; M3.gridKey = key;
+  const V = m3Vps(im); if (!V) return;
+  const was = cgrid.type; cgrid.type = V.type; cgrid.vp = V.vp || null; cgrid.ax = V.ax || null; cgrid.o = V.o || null; cgrid.up = V.up || null; cgrid.align = true;
+  if (was !== V.type) try { canvasUI(); } catch {}
+}
+
+// ── import ── onto the active layer when it already holds a model (several models on one layer), else onto a new layer
+const isGlb = (f) => /\.glb$/i.test(f.name || "") || f.type === "model/gltf-binary";
+async function importModel(file, n = 0) {
+  const name = (file.name || "Model").replace(/\.[^.]+$/, "");
+  toast(`Loading ${name}…`);
+  let buf; try { buf = await file.arrayBuffer(); } catch { toast(`${file.name} couldn't be read.`); return; }
+  try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
+  const model = { mid: m3Uid(), glb: b64FromBuf(buf), style: "clay", spin: 0, light: 135, lock: false, cam: { proj: "persp", lens: 50, az: 35 * DEG, el: 22 * DEG, roll: 0, target: [0, 0, 0], dist: 1 } };
+  let E; try { E = await m3Entry(model); } catch (e) { toast(`${file.name} couldn't be read as a GLB model: ${/draco|meshopt|extension/i.test(e.message) ? "it uses compression this viewer can't read yet (Draco / meshopt)" : e.message}.`); return; }
+  model.cam = m3Frame(E, model.cam, M3_W / M3_H);
+  const mats = E.meshes.flatMap(({ mat }) => [].concat(mat)).filter(Boolean), cols = new Set(mats.map((x) => x.color ? x.color.getHex() : 0));
+  if (mats.some((x) => x.map || x.vertexColors) || cols.size > 1) model.style = "color"; // a model with textures or its own colours opens showing them
+  let L = cur(); const join = isModelLayer(L); // onto the selected 3D layer (models only), never into a layer with paint
+  if (!join) { const i = layers.findIndex((l) => l.id === active); addLayer(name, true, i + 1, "paint"); L = cur(); } // its own layer: sketch on layers above it
+  const k = join ? imgsOf(L).filter((x) => x.model).length : 0, r = cv.getBoundingClientRect();
+  const [cx, cy] = toWorld(r.left + r.width / 2 + 28 * n + 60 * k, r.top + r.height / 2 + 28 * n + 40 * k);
+  const s0 = Math.min(r.width * 0.7 / view.s / M3_W, r.height * 0.7 / view.s / M3_H) * (join ? 0.8 : 1);
+  const im = { id: imgUid++, name, w: M3_W, h: M3_H, alpha: true, model, m: [s0, 0, 0, s0, cx - s0 * M3_W / 2, cy - s0 * M3_H / 2] };
+  im.src = m3RenderNow(im);
+  const from = imgCopy(L); imgsOf(L).push(im); push({ t: "imgs", layer: L.id, label: "add 3D model", from, to: imgCopy(L) });
+  docVer++; pxSel = { layer: L.id, kind: "img", id: im.id }; syncToolbar(); setTool("camera"); layersPanel(); draw(); changed();
+  toast(join ? `${name} added to “${L.name}” next to the other model${k > 1 ? "s" : ""}. The Camera works on the model you drag on.` : `${name} is on its own layer. Camera: drag to orbit, Shift-drag to pan, Alt-drag to dolly; the bar has views, lens, look and Grid. Sketch on a layer above it.`);
+}
+$("importModel").onclick = () => $("modelIn").click();
+$("modelIn").onchange = async (e) => { let n = 0; for (const f of [...e.target.files]) await importModel(f, n++); e.target.value = ""; };
+addEventListener("drop", async (e) => { const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])].filter(isGlb); if (!fs.length) return; e.preventDefault(); e.stopImmediatePropagation(); let n = 0; for (const f of fs) await importModel(f, n++); }, true);
+
+// ── which model the Camera works on: the one tapped, the selected image, else the top model on the active layer ──
+function m3Target(wx, wy) {
+  const L = cur(); if (!L || L.kind !== "paint") return null;
+  const A = imgsOf(L).filter((x) => x.model);
+  if (wx != null) { const hit = pickImg(L, wx, wy); if (hit && hit.model) return { L, im: hit }; }
+  if (pxSel && pxSel.kind === "img" && pxSel.layer === L.id) { const s = A.find((x) => x.id === pxSel.id); if (s) return { L, im: s }; }
+  return A.length ? { L, im: A[A.length - 1] } : null;
+}
+function m3EditLayer(L) { // back to a 3D layer's camera (the layer chip / menu)
+  if (active !== L.id) { activeGroup = null; setActive(L.id); }
+  const im = imgsOf(L).find((x) => x.model); if (im) pxSel = { layer: L.id, kind: "img", id: im.id };
+  setTool("camera"); layersPanel(); camUI(); draw();
+}
+// Convert to image: the picture stays exactly as it is, the model is removed (one undo step brings it back). Only this
+// command (and Merge down, which bakes the layer into pixels) ends a model; everything else keeps it editable.
+function m3ToImage(L, only = null) {
+  const list = imgsOf(L).filter((x) => x.model && (!only || x === only)); if (!list.length) return;
+  const from = imgCopy(L);
+  for (const im of list) { if (!im.data) { try { im.data = imgData(im); } catch {} } delete im.model; delete im.snap; delete im._snapW; }
+  if (cgrid.link && cgrid.link.layer === L.id && list.some((x) => x.id === cgrid.link.img)) cgrid.link = null;
+  const label = list.length > 1 ? `convert ${list.length} 3D models to images` : "convert 3D model to image";
+  docVer++; push({ t: "imgs", layer: L.id, label, from, to: imgCopy(L) }); timing.op = label; changed(); layersPanel(); camUI(); draw();
+  toast(`${list.length > 1 ? `${list.length} models are` : `${list[0].name} is`} now a plain image (as it looked). Undo brings the 3D model back.`);
+}
+function m3NoModel() { toast("Camera works on a 3D model: Menu → Import 3D model (GLB), or pick the layer that has one."); }
+const m3Locked = () => toast("The camera is locked (Camera bar → lock).");
+// a change to one model (camera, look, turn, light, section) as one undo step, with a new picture
+async function m3Change(label, fn, T = m3Target()) {
+  if (!T) { m3NoModel(); return; }
+  const { L, im } = T; if (im.model.lock && !/lock/.test(label)) { m3Locked(); return; }
+  try { await m3Lib(); await m3Entry(im.model); } catch (e) { toast(`The model couldn't be loaded (${e.message}).`); return; } // (a drawing just opened: the model is read on first use)
+  const from = imgCopy(L); im.model = fn({ ...im.model, cam: { ...im.model.cam } });
+  try { im.src = m3RenderNow(im); } catch (e) { toast(`The model couldn't be drawn (${e.message}).`); return; }
+  im.data = null; docVer++; push({ t: "imgs", layer: L.id, label, from, to: imgCopy(L) }); timing.op = label; changed(); camUI(); draw();
+}
+// ── the Camera tool ──
+function camDown(e, wx, wy) {
+  const T = m3Target(wx, wy); if (!T) { m3NoModel(); return; }
+  if (T.im.model.lock) { m3Locked(); return; }
+  pxSel = { layer: T.L.id, kind: "img", id: T.im.id };
+  const sc = !!T.im.model.scene, mode = sc ? (e.shiftKey ? "ground" : e.altKey ? "sdolly" : "smove") : e.shiftKey ? "pan" : e.altKey ? "dolly" : "orbit"; // locked to the grid: it moves in the scene instead
+  live = { kind: "cam3d", L: T.L, im: T.im, mode, m0: T.im.m.slice(), x0: e.clientX, y0: e.clientY, cam0: { ...T.im.model.cam, target: T.im.model.cam.target.slice() }, from: imgCopy(T.L), src0: T.im.src, ready: false };
+  const g = live; m3Lib().then(() => m3Entry(g.im.model)).then(() => { g.ready = true; if (live === g && g.moved) camMove(g, null); }).catch((err) => { toast(`The model couldn't be loaded (${err.message}).`); if (live === g) live = null; });
+  cv.style.cursor = "grabbing"; camUI(); draw(); // (a "3D model" grid switches to the model you tap)
+}
+function camMove(g, e) {
+  if (e) { g.dx = e.clientX - g.x0; g.dy = e.clientY - g.y0; g.moved = g.moved || Math.hypot(g.dx, g.dy) > 2; }
+  if (!g.ready || !g.moved) return;
+  const c = { ...g.cam0, target: g.cam0.target.slice() }, dx = g.dx || 0, dy = g.dy || 0;
+  if (g.mode === "smove" || g.mode === "ground" || g.mode === "sdolly") { // locked to the grid: move it in the scene (its picture moves / scales; the view follows)
+    const im = g.im; if (g.w0 == null) { g.w0 = im.w; g.h0 = im.h; g.sc0 = im.model.scene; } im.w = g.w0; im.h = g.h0; im.model = { ...im.model, scene: g.sc0 }; // (each step from where the drag began)
+    const m0 = g.m0, s0 = Math.hypot(m0[0], m0[1]) || 1, ax = g.sc0.ax ?? im.w / 2, ay = g.sc0.ay ?? im.h / 2, c0 = [m0[4] + s0 * ax, m0[5] + s0 * ay], p = [c0[0] + dx / view.s, c0[1] + dy / view.s]; let s1 = s0, c1 = c0;
+    if (g.mode === "smove") c1 = p;
+    else if (g.mode === "sdolly") s1 = s0 / Math.exp(dy * 0.006);
+    else { const S = m3SceneCam(); if (!S.err) { const kk = im.model.scene.k, h0 = S.d3(S.dir(c0), S.up) * kk / s0, d = S.dir(p), den = S.d3(d, S.up); if (Math.abs(den) > 1e-6 && h0 / den > 0) { s1 = kk / (h0 / den); c1 = p; } } } // along the ground: the same height, so nearer the horizon is further away
+    im.m = [s1, 0, 0, s1, c1[0] - s1 * ax, c1[1] - s1 * ay]; m3SceneFit(im);
+    if (g.raf) return; g.raf = requestAnimationFrame(() => { g.raf = 0; if (live !== g) return; g.im.src = m3RenderNow(g.im, 0.5); docVer++; draw(); });
+    return;
+  }
+  if (g.mode === "orbit") { const lim = g.cam0.proj === "p2" ? P2_EL : 89.9 * DEG, e0 = Math.max(-lim, Math.min(lim, g.cam0.el)); c.az = g.cam0.az - dx * 0.008; c.el = Math.max(-lim, Math.min(lim, e0 + dy * 0.008)); }
+  else if (g.mode === "dolly") c.dist = g.cam0.dist * Math.exp(dy * 0.006);
+  else { // pan: the model follows the pointer (in the picture's scale on screen)
+    const B = m3Basis(g.cam0), visH = 2 * g.cam0.dist * Math.tan(m3Fov(g.cam0) / 2), scr = Math.hypot(g.im.m[2], g.im.m[3]) * g.im.h * view.s, k = visH / scr;
+    for (let i = 0; i < 3; i++) c.target[i] = g.cam0.target[i] - B.r[i] * dx * k + B.u[i] * dy * k;
+  }
+  g.im.model = { ...g.im.model, cam: c };
+  if (g.raf) return; // one preview render per frame (half size)
+  g.raf = requestAnimationFrame(() => { g.raf = 0; if (live !== g) return; g.im.src = m3RenderNow(g.im, 0.5); docVer++; draw(); });
+}
+async function camUp(g) {
+  cv.style.cursor = CURSORS.camera;
+  if (g.raf) cancelAnimationFrame(g.raf);
+  if (!g.moved || !g.ready) { g.im.src = g.src0; return; }
+  g.im.src = m3RenderNow(g.im); g.im.data = null; docVer++;
+  const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", ground: "move along the ground", sdolly: "move closer / further" }[g.mode] || "camera";
+  push({ t: "imgs", layer: g.L.id, label, from: g.from, to: imgCopy(g.L) }); timing.op = label; changed(); camUI(); draw();
+}
+// ── its bar (and ⋯: light, section) ──
+const M3_VIEWS = { front: [0, 0], side: [90, 0], top: [0, 89.9], iso: [45, 35.264] };
+function camUI() {
+  const T = m3Target(), m = T && T.im.model;
+  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene"]) $(id).disabled = !m;
+  for (const b of $("camViews").children) b.disabled = !m;
+  if (!m) { $("camInfo").textContent = "import a 3D model (Menu)"; return; }
+  $("camPersp").classList.toggle("on", m.cam.proj !== "ortho" && m.cam.proj !== "p2"); $("camP2").classList.toggle("on", m.cam.proj === "p2"); $("camOrtho").classList.toggle("on", m.cam.proj === "ortho");
+  const lens = $("camLens"), lv = String(Math.round(m.cam.lens)); if (![...lens.options].some((o) => o.value === lv)) lens.add(new Option(`${lv} mm`, lv)); lens.value = lv; lens.disabled = m.cam.proj === "ortho";
+  $("camStyle").value = m.style || "clay"; $("camLock").checked = !!m.lock; $("camScene").checked = !!m.scene;
+  if (m.scene) { for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camFit", "camGrid"]) $(id).disabled = true; for (const b of $("camViews").children) b.disabled = true; $("camPersp").classList.remove("on"); $("camP2").classList.remove("on"); $("camOrtho").classList.remove("on"); } // locked to the grid: the grid is its camera
+  const linked = !!(cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === T.im.id); $("camGrid").classList.toggle("on", linked);
+  const sl = (id, out, v, f) => { if (!$(id).dataset.drag) { if (+$(id).value !== v) $(id).value = v; $(out).textContent = f(v); } }; // (not while it is being dragged: setting a range input mid-drag makes it jump)
+  sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
+  $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
+  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag: move · Shift: along the ground · Alt: closer / further" : "drag: orbit · Shift: pan · Alt: dolly");
+}
+$("camPersp").onclick = () => m3Change("perspective", (m) => { m.cam.proj = "persp"; return m; });
+$("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); camUI(); return; } if (e.target.checked) m3Lock(T); else m3Unlock(T); };
+$("camOrtho").onclick = () => m3Change("orthographic", (m) => { m.cam.proj = "ortho"; return m; });
+$("camP2").onclick = () => m3Change("2-point perspective", (m) => { m.cam.proj = "p2"; m.cam.roll = 0; m.cam.el = Math.max(-P2_EL, Math.min(P2_EL, m.cam.el)); return m; });
+$("camLens").onchange = (e) => m3Change(`lens ${e.target.value} mm`, (m) => { const f0 = m3Fov(m.cam); m.cam.lens = +e.target.value; m.cam.dist *= Math.tan(f0 / 2) / Math.tan(m3Fov(m.cam) / 2); return m; }); // the model keeps its size in the picture: the camera moves in or out
+$("camStyle").onchange = (e) => m3Change(`look: ${e.target.selectedOptions[0].textContent}`, (m) => { m.style = e.target.value; return m; });
+$("camLock").onchange = (e) => m3Change(e.target.checked ? "lock camera" : "unlock camera", (m) => { m.lock = e.target.checked; return m; });
+$("camViews").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; const [az, el] = M3_VIEWS[b.dataset.v]; m3Change(`${b.textContent.trim()} view`, (m) => { m.cam.az = az * DEG; m.cam.el = el * DEG; m.cam.roll = 0; return m; }); };
+$("camFit").onclick = () => { const T = m3Target(); if (!T) { m3NoModel(); return; } m3Change("fit model", (m) => { const E = M3.cache.get(m.mid); m.cam = m3Frame(E, m.cam, T.im.w / T.im.h); return m; }, T); };
+$("camCut").onchange = (e) => m3Change(e.target.value ? `section ${e.target.selectedOptions[0].textContent}` : "no section", (m) => { m.cut = e.target.value ? { axis: e.target.value, at: (m.cut && m.cut.at) || 0 } : null; return m; });
+$("camCap").onchange = (e) => m3Change(`section fill: ${e.target.selectedOptions[0].textContent}`, (m) => { m.cap = e.target.value; return m; });
+$("camGrid").onclick = () => {
+  const T = m3Target(); if (!T) { m3NoModel(); return; }
+  if (cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === T.im.id) { cgrid.link = null; toast("The grid stays where it is; it no longer follows the camera."); }
+  else {
+    cgrid.link = { layer: T.L.id, img: T.im.id }; M3.gridKey = null; m3GridSync();
+    toast(cgrid.type === "axo" ? "Grid from the 3D model: Ortho has no vanishing points, so its lines run parallel along the model's axes, and follow when the camera moves." : `Perspective grid from the 3D model (${cgrid.type === "p3" ? "3" : cgrid.type === "p2" ? "2" : "1"}-point): lines snap toward the model's vanishing points, and follow when the camera moves.`);
+  }
+  try { canvasUI(); } catch {} changed(); camUI(); draw();
+};
+// sliders that change the model live (half-size previews) and make one undo step when let go: turntable, light, section position
+function m3Slider(id, outId, apply, fmt, label) {
+  let drag = null; const sp = $(id);
+  sp.addEventListener("pointerdown", () => { sp.dataset.drag = "1"; m3Lib().catch(() => {}); }); addEventListener("pointerup", () => { delete sp.dataset.drag; }, true); addEventListener("pointercancel", () => { delete sp.dataset.drag; }, true);
+  sp.oninput = async () => {
+    const T = drag ? drag.T : m3Target(); if (!T) return; if (T.im.model.lock) { m3Locked(); camUI(); return; }
+    if (!drag) drag = { T, from: imgCopy(T.L) };
+    T.im.model = apply({ ...T.im.model }, +sp.value); $(outId).textContent = fmt(+sp.value);
+    try { await m3Lib(); await m3Entry(T.im.model); } catch { return; }
+    if (drag && drag.T === T) { T.im.src = m3RenderNow(T.im, 0.5); docVer++; draw(); }
+  };
+  sp.onchange = async () => {
+    if (!drag) return; const { T, from } = drag; drag = null;
+    try { await m3Lib(); await m3Entry(T.im.model); } catch { return; }
+    T.im.src = m3RenderNow(T.im); T.im.data = null; docVer++; push({ t: "imgs", layer: T.L.id, label: label(+sp.value), from, to: imgCopy(T.L) }); changed(); camUI(); draw();
+  };
+}
+m3Slider("camSpin", "camSpinOut", (m, v) => ({ ...m, spin: v }), (v) => `${v}°`, (v) => `turn model ${v}°`);
+m3Slider("camLight", "camLightOut", (m, v) => ({ ...m, light: v }), (v) => `${v}°`, (v) => `light ${v}°`);
+m3Slider("camCutAt", "camCutAtOut", (m, v) => ({ ...m, cut: m.cut && m.cut.axis ? { ...m.cut, at: v / 100 } : m.cut }), (v) => `${v}%`, (v) => `section at ${v}%`);

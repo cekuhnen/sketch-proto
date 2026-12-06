@@ -1,0 +1,11 @@
+# Rust build output (rebuilt by cargo)
+target/
+web/target/
+# Generated release builds (web/release.py)
+web/dist/
+web/dist-single/
+# Demo SVGs (cargo run --example demo)
+out/
+# macOS / Python clutter
+.DS_Store
+__pycache__/

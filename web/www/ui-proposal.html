@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>fillcore UI proposal</title>
+<style>
+:root {
+  --paper: #f4f3f0; --sheet: #fdfdfb; --ink: #1d1d1f; --mute: #6e6e73; --faint: #a1a1a6;
+  --chrome: rgba(255,255,255,.92); --line: rgba(0,0,0,.08); --hover: rgba(0,0,0,.05);
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 6px 24px rgba(0,0,0,.08);
+  --draw: #2f6fed; --draft: #e07a1f; --edit: #1f9a6a; --cat: var(--draw);
+  --r: 14px; --pad: 12px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); color: var(--ink);
+  font: 13px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#cv { position: fixed; inset: 0; touch-action: none; }
+.float { position: fixed; background: var(--chrome); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); border-radius: var(--r); box-shadow: var(--shadow); }
+
+/* ── top bar: three floating pills ── */
+#tl { top: var(--pad); left: var(--pad); display: flex; align-items: center; height: 48px; padding: 0 4px; gap: 2px; }
+#tr { top: var(--pad); right: var(--pad); display: flex; align-items: center; height: 48px; padding: 0 4px; gap: 2px; }
+.ib { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; }
+.ib:hover, .ib.open { background: var(--hover); }
+.ib.on { color: var(--cat); }
+.doc { font-weight: 600; font-size: 15px; padding: 0 8px 0 4px; display: flex; align-items: center; gap: 4px; height: 44px; border-radius: 10px; }
+.doc:hover { background: var(--hover); }
+.doc svg { width: 14px; height: 14px; color: var(--mute); }
+.sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+.chipv { height: 44px; padding: 0 10px; border-radius: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chipv:hover { background: var(--hover); }
+
+/* ── context bar (active tool, its 2–4 key settings, ⋯ for the rest) ── */
+#ctx { top: var(--pad); left: 50%; transform: translateX(-50%); display: flex; align-items: center; height: 48px; padding: 0 6px 0 4px; gap: 6px; max-width: calc(100vw - 640px); min-width: 0; }
+#ctx .tname { display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px; height: 36px; border-radius: 9px; font-weight: 600; color: var(--cat); white-space: nowrap; }
+#ctx .tname svg { width: 20px; height: 20px; }
+#ctxBody { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+#ctxBody::-webkit-scrollbar { display: none; }
+#ctxBody[hidden] { display: none; }
+.seg { display: flex; background: rgba(0,0,0,.05); border-radius: 9px; padding: 2px; flex: none; }
+.seg button { height: 32px; padding: 0 10px; border-radius: 7px; white-space: nowrap; color: var(--mute); }
+.seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.num { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 8px; border-radius: 9px; background: rgba(0,0,0,.05); white-space: nowrap; flex: none; }
+.num b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.num span { color: var(--mute); }
+.tg { height: 36px; padding: 0 10px; border-radius: 9px; white-space: nowrap; color: var(--mute); flex: none; }
+.tg.on { color: var(--cat); background: color-mix(in srgb, var(--cat) 12%, transparent); }
+.pbtn { height: 36px; padding: 0 10px; border-radius: 9px; background: rgba(0,0,0,.05); white-space: nowrap; flex: none; }
+.sw { width: 26px; height: 26px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); flex: none; }
+.hint { color: var(--faint); white-space: nowrap; font-size: 12px; padding: 0 4px; }
+
+/* ── tool rail ── */
+#rail { top: 72px; left: var(--pad); bottom: var(--pad); width: 64px; display: flex; flex-direction: column; align-items: center; padding: 6px 0; }
+.cats { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 0 6px 6px; border-bottom: 1px solid var(--line); }
+.cat { height: 30px; border-radius: 8px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); display: flex; align-items: center; justify-content: center; gap: 5px; }
+.cat i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .9; }
+.cat.on[data-c] { color: #fff; }
+.cat[data-c=draw].on { background: var(--draw); } .cat[data-c=draft].on { background: var(--draft); } .cat[data-c=edit].on { background: var(--edit); }
+.cat[data-c=draw] { color: color-mix(in srgb, var(--draw) 70%, #999); } .cat[data-c=draft] { color: color-mix(in srgb, var(--draft) 70%, #999); } .cat[data-c=edit] { color: color-mix(in srgb, var(--edit) 70%, #999); }
+#tools { flex: 1; overflow-y: auto; width: 100%; padding: 6px 6px; display: flex; flex-direction: column; gap: 2px; scrollbar-width: none; }
+#tools::-webkit-scrollbar { display: none; }
+.tool { width: 100%; min-height: 46px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #3a3a3c; position: relative; flex: none; }
+.tool small { font-size: 9.5px; color: var(--mute); max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool:hover { background: var(--hover); }
+.tool.on { background: var(--cat); color: #fff; }
+.tool.on small { color: rgba(255,255,255,.9); }
+.tool.var::after { content: ""; position: absolute; right: 5px; bottom: 5px; border: 3px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .45; }
+.pinned { width: 100%; padding: 6px 6px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+
+/* ── preset stack (drawing tools only) ── */
+#stack { top: 72px; left: calc(var(--pad) + 72px); width: 68px; display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 2px; max-height: calc(100vh - 160px); }
+#stack[hidden] { display: none; }
+.colr { width: 40px; height: 40px; border-radius: 50%; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1px rgba(0,0,0,.18); margin-bottom: 4px; }
+.recent { display: grid; grid-template-columns: repeat(2, 18px); gap: 5px; padding-bottom: 8px; border-bottom: 1px solid var(--line); width: 100%; justify-content: center; }
+.recent button { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+#presets { overflow-y: auto; width: 100%; padding: 6px; display: flex; flex-direction: column; gap: 2px; scrollbar-width: none; }
+#presets::-webkit-scrollbar { display: none; }
+.pre { border-radius: 10px; padding: 5px 2px 3px; display: flex; flex-direction: column; align-items: center; gap: 1px; flex: none; }
+.pre:hover { background: var(--hover); }
+.pre.on { background: color-mix(in srgb, var(--cat) 12%, transparent); box-shadow: inset 3px 0 0 var(--cat); }
+.pre svg { width: 50px; height: 22px; }
+.pre small { font-size: 9.5px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.pre .pn { font-size: 9px; color: var(--faint); max-width: 56px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.addp { color: var(--faint); height: 30px; width: 100%; border-radius: 8px; }
+
+/* ── precision bar ── */
+#prec { bottom: var(--pad); left: 50%; transform: translateX(-50%); display: flex; align-items: center; height: 48px; padding: 0 4px; gap: 2px; }
+.pc { display: flex; align-items: center; height: 40px; border-radius: 10px; }
+.pc:hover { background: var(--hover); }
+.pc .t { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 4px 0 10px; color: var(--mute); }
+.pc .t span { font-weight: 500; white-space: nowrap; }
+.pc .o { height: 40px; padding: 0 8px 0 2px; color: var(--faint); display: flex; align-items: center; gap: 3px; font-size: 12px; white-space: nowrap; }
+.pc .o svg { width: 12px; height: 12px; }
+.pc.on .t { color: var(--ink); }
+.pc.on .t svg { color: var(--draw); }
+.pc.on .o { color: var(--mute); }
+
+/* ── layers ── */
+#layers { top: 72px; right: var(--pad); width: 252px; max-height: calc(100vh - 84px - 60px); display: flex; flex-direction: column; transition: width .18s; }
+#layers.mini { width: 64px; }
+.lh { display: flex; align-items: center; height: 44px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); }
+.lh b { flex: 1; font-size: 14px; }
+#layers.mini .lh b, #layers.mini .lh .addl { display: none; }
+#layers.mini .lh { padding: 0; justify-content: center; }
+#llist { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.ly { display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: 10px; min-height: 56px; position: relative; }
+.ly:hover { background: var(--hover); }
+.ly.on { background: color-mix(in srgb, var(--draw) 10%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--draw) 55%, transparent); }
+.th { width: 60px; height: 46px; border-radius: 7px; background: #fff; box-shadow: inset 0 0 0 1px var(--line); flex: none; position: relative; overflow: hidden; }
+.th svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.th em { position: absolute; left: 3px; bottom: 2px; font-style: normal; font-size: 8.5px; font-weight: 700; color: var(--faint); }
+.lm { flex: 1; min-width: 0; }
+.lm div { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lm small { color: var(--mute); font-variant-numeric: tabular-nums; }
+.eye { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--mute); flex: none; }
+.eye.off { color: var(--faint); opacity: .6; }
+#layers.mini .lm, #layers.mini .eye { display: none; }
+#layers.mini .ly { justify-content: center; padding: 3px; min-height: 44px; }
+#layers.mini .th { width: 46px; height: 36px; }
+.ly .det { position: absolute; right: 38px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; border-radius: 7px; color: var(--faint); display: none; place-items: center; }
+.ly.on .det { display: grid; }
+#layers.mini .ly .det { display: none; }
+
+/* ── selection bar (only while something is selected) ── */
+#selbar { display: flex; align-items: center; gap: 2px; padding: 0 4px; height: 44px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+#selbar::-webkit-scrollbar { display: none; }
+#selbar > * { flex: none; }
+#selbar[hidden] { display: none; }
+#selbar button.txt { height: 36px; padding: 0 9px; border-radius: 9px; white-space: nowrap; }
+#selbar button.txt:hover { background: var(--hover); }
+#selbar .del { color: #d13b2e; }
+
+/* ── popovers & sheets ── */
+.pop { position: fixed; z-index: 30; background: #fff; border-radius: 14px; box-shadow: 0 2px 6px rgba(0,0,0,.08), 0 18px 48px rgba(0,0,0,.18); padding: 8px; min-width: 220px; max-width: 360px; max-height: 70vh; overflow-y: auto; }
+.pop[hidden] { display: none; }
+.pop h4 { gap: 12px; margin: 4px 8px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--mute); display: flex; justify-content: space-between; }
+.pop h4 em { font-style: normal; text-transform: none; letter-spacing: 0; color: var(--faint); }
+.mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 10px; border-radius: 9px; text-align: left; }
+.mi:hover { background: var(--hover); }
+.mi .k { margin-left: auto; color: var(--faint); font-size: 12px; }
+.mi.dim { color: var(--faint); }
+.mi .sw { width: 18px; height: 18px; }
+.hr { height: 1px; background: var(--line); margin: 6px 4px; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; }
+.row label { flex: 1; }
+.row input[type=range] { flex: 1.4; accent-color: var(--cat); }
+.row output { width: 46px; text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; }
+.sw-t { position: relative; width: 40px; height: 24px; border-radius: 12px; background: #d6d6db; flex: none; transition: background .15s; }
+.sw-t::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.sw-t.on { background: var(--cat); } .sw-t.on::after { transform: translateX(16px); }
+.gtypes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 0 4px; }
+.gtypes button { height: 64px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--mute); background: rgba(0,0,0,.03); }
+.gtypes button.on { color: var(--draw); background: color-mix(in srgb, var(--draw) 10%, transparent); box-shadow: inset 0 0 0 1.5px var(--draw); }
+.pal { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; padding: 4px 8px 8px; }
+.pal button { aspect-ratio: 1; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+
+#scrim { position: fixed; inset: 0; z-index: 25; }
+#scrim[hidden] { display: none; }
+#notes { position: fixed; z-index: 40; inset: 40px max(16px, calc(50vw - 380px)); background: #fff; border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.3); display: flex; flex-direction: column; }
+#notes[hidden] { display: none; }
+#notes header { display: flex; align-items: center; padding: 14px 14px 10px 22px; border-bottom: 1px solid var(--line); gap: 10px; }
+#notes header b { flex: 1; font-size: 17px; }
+#notes .body { overflow-y: auto; padding: 6px 22px 22px; -webkit-user-select: text; user-select: text; line-height: 1.5; font-size: 14px; }
+#notes h3 { font-size: 15px; margin: 20px 0 6px; }
+#notes table { border-collapse: collapse; width: 100%; font-size: 13px; }
+#notes td, #notes th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+#notes th { color: var(--mute); font-weight: 600; }
+#notes .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+#notes ul { padding-left: 20px; margin: 4px 0; }
+
+/* zone overlay, from the notes sheet */
+body.zones [data-zone] { outline: 2px dashed #e0457b; outline-offset: 2px; }
+body.zones [data-zone]::before { content: attr(data-zone); position: absolute; z-index: 5; left: 6px; top: -22px; background: #e0457b; color: #fff; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
+body.zones #prec::before { top: -24px; }
+
+/* left-handed: mirror the sides */
+body.lefty #rail { left: auto; right: var(--pad); }
+body.lefty #stack { left: auto; right: calc(var(--pad) + 72px); }
+body.lefty #layers { right: auto; left: var(--pad); }
+body.lefty #tl { left: auto; right: var(--pad); } body.lefty #tr { right: auto; left: var(--pad); }
+
+@media (max-width: 1100px) { #ctx { max-width: calc(100vw - 560px); } .pc .o .lbl { display: none; } }
+@media (max-width: 900px) { #ctx .tname span { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div class="float" id="tl" data-zone="App menu · document · undo">
+  <button class="ib" id="bMenu" title="Menu: new, open, save, import image, canvas & paper, artboards, clear"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg></button>
+  <button class="doc" id="bDoc">Massage gun<svg class="i" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+  <span class="sep"></span>
+  <button class="ib" title="Undo (⌘Z · two-finger tap)"><svg class="i" viewBox="0 0 24 24"><path d="M9 5L4 10l5 5"/><path d="M4 10h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
+  <button class="ib" title="Redo (⇧⌘Z · three-finger tap)"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l5 5-5 5"/><path d="M20 10H10a5.5 5.5 0 0 0 0 11h3"/></svg></button>
+</div>
+
+<div class="float" id="ctx" data-zone="Context bar: active tool + key settings">
+  <button class="tname" id="ctxName"></button>
+  <div id="ctxBody"></div>
+  <div id="selbar" hidden></div>
+  <button class="ib" id="bMore" title="All settings of this tool"><svg class="i" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="18" cy="12" r="1.4" fill="currentColor"/></svg></button>
+</div>
+
+<div class="float" id="tr" data-zone="View · layers · export · settings">
+  <button class="chipv" title="Zoom — tap to fit, double-tap for 100 %">100%</button>
+  <button class="chipv" title="Rotation — tap to reset">0°</button>
+  <span class="sep"></span>
+  <button class="ib on" id="bLayers" title="Layers panel (L)"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
+  <button class="ib" id="bShare" title="Export / share"><svg class="i" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v8h14v-8"/></svg></button>
+  <button class="ib" id="bGear" title="Settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
+  <button class="ib" id="bNotes" title="About this proposal"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.4"/></svg></button>
+</div>
+
+<div class="float" id="rail" data-zone="Tool rail">
+  <div class="cats" id="cats">
+    <button class="cat" data-c="draw"><i></i>Draw</button>
+    <button class="cat" data-c="draft"><i></i>Draft</button>
+    <button class="cat" data-c="edit"><i></i>Edit</button>
+  </div>
+  <div id="tools"></div>
+  <div class="pinned" id="pinned"></div>
+</div>
+
+<div class="float" id="stack" data-zone="Colour + presets">
+  <button class="colr" id="bColor" title="Colour"></button>
+  <div class="recent" id="recent"></div>
+  <div id="presets"></div>
+</div>
+
+<div class="float" id="layers" data-zone="Layers">
+  <div class="lh"><b>Layers</b>
+    <button class="ib addl" id="bAddL" title="New layer"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="ib" id="bMini" title="Collapse to thumbnails"><svg class="i" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+  </div>
+  <div id="llist"></div>
+</div>
+
+<div class="float" id="prec" data-zone="Precision: grid · snap · guides · symmetry · units"></div>
+
+<div id="scrim" hidden></div>
+<div class="pop" id="pop" hidden></div>
+
+<div id="notes" hidden>
+  <header><b>UI proposal — canvas and tools first</b>
+    <button class="pbtn" id="bZones">Show zones</button>
+    <button class="ib" id="bNotesX" title="Close"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </header>
+  <div class="body">
+    <p>This page is a clickable mock-up, not the real app: nothing here changes fillcore. Tap the tools, the three categories, the ⋯ button, the layers, Grid / Guide in the bottom bar. You can draw on the canvas with the drawing tools to feel the space.</p>
+
+    <h3>What the four screenshots do</h3>
+    <ul>
+      <li><b>Concepts</b> — the canvas fills the screen. Tools are a short vertical stack of <i>presets</i> with their size printed under each; one column of 3–4 sliders next to it; precision (Grid, Snap, Measure, Guide) is a small list of on/off rows with the option beside it; layers are a large floating list with thumbnails, opacity and an eye. Everything else is behind a tap.</li>
+      <li><b>SketchBook Pro</b> — one top toolbar of <i>icons only</i>, grouped by purpose (undo · selection · transform/text · rulers & guides · symmetry · shape strokes · panels). Brushes in a palette, the size/opacity "puck", a radial menu for the hand that isn't holding the pen.</li>
+      <li><b>SketchBook Designer</b> — the same icon toolbar idea, plus a <i>properties panel that only shows what the current tool or selection needs</i> (here Scale and Size of a picked shape).</li>
+      <li><b>fillcore today</b> — 38 tools as two rows of text, every option of the tool always open, the Canvas and Textures panels always visible, and the guide bar and debug line on top of the drawing. The drawing gets about half the screen.</li>
+    </ul>
+
+    <h3>The proposal</h3>
+    <table>
+      <tr><th>Zone</th><th>What is in it</th><th>Taps</th></tr>
+      <tr><td>Tool rail (left)</td><td>Three categories — <span class="dot" style="background:var(--draw)"></span>Draw, <span class="dot" style="background:var(--draft)"></span>Draft, <span class="dot" style="background:var(--edit)"></span>Edit — and the tools of the open one as icons with a short label. Select is pinned below, because Draft and Edit tools work on a selection. A small corner mark means long-press for a variant (Trim ↔ Extend, Break ↔ Split, Ruler ↔ Protractor).</td><td>1 (2 across categories; keyboard letters work as now)</td></tr>
+      <tr><td>Colour + presets (left, drawing tools only)</td><td>The current colour, four recent ones, and the pen presets as stroke previews with their width, like Concepts' brush stack. Paint layers show the paint brushes' presets instead.</td><td>1</td></tr>
+      <tr><td>Context bar (top centre)</td><td>The active tool's name in its category colour and its 2–4 most used settings (Fillet: radius + round all; Array: grid/polar + counts; Pen: width, opacity, smoothing). While something is selected it becomes the selection bar (copy, cut, duplicate, delete, colour, width, layer).</td><td>1</td></tr>
+      <tr><td>⋯ next to it</td><td>All the other settings of that tool (taper, pressure mapping, comb, CV · fair, hold to shape, brush engine, textures for Fill…).</td><td>2</td></tr>
+      <tr><td>Precision bar (bottom)</td><td>Grid, Snap, Guide, Symmetry, Units. Tap the icon to switch on or off; tap the label beside it for its options (grid spacing and type, snap targets, the guide shapes, symmetry axes, drawing scale).</td><td>1 on/off · 2 options</td></tr>
+      <tr><td>Layers (right)</td><td>Thumbnails, name, opacity, eye; Vector / Paint badge. The ⋯ on the active layer opens its details (opacity, blend, lock, mask, fill regions from, merge, delete). The arrow collapses it to a strip of thumbnails.</td><td>1 · details 2</td></tr>
+      <tr><td>Top left / right</td><td>Menu (new, open, save, import image, canvas & paper, artboards, demo, clear), document name, undo, redo · zoom, rotation, layers on/off, export, settings (pencil only, left-handed, perf, debug), this page.</td><td>1–2</td></tr>
+    </table>
+
+    <h3>The three tool categories</h3>
+    <table>
+      <tr><th></th><th>Tools</th><th>Rule</th></tr>
+      <tr><td><span class="dot" style="background:var(--draw)"></span>Draw</td><td>Pen, Line, Shape, Fill, Gradient, Erase, Mask, Eyedropper · on a paint layer: Brush, Airbrush, Eraser, Smudge, Blur, Bucket, Gradient, Mask, Eyedropper, Transform</td><td>Puts down or removes ink and colour. The set follows the active layer's kind, so there is no separate paint/vector row.</td></tr>
+      <tr><td><span class="dot" style="background:var(--draft)"></span>Draft</td><td>Trim/Extend, Break/Split, Join, Lengthen, Offset, Fillet, Chamfer, Blend, Dimension, Text, Measure (Ruler/Protractor)</td><td>Precise construction on existing geometry, CAD-style: typed values, snapping, results you can measure.</td></tr>
+      <tr><td><span class="dot" style="background:var(--edit)"></span>Edit</td><td>Edit points, Move, Rotate, Scale, Mirror, Stretch, Array, Lattice, Deform (+ Select pinned)</td><td>Changes where things are or their form, as a whole: transforms, copies, warps.</td></tr>
+    </table>
+
+    <h3>What moves to a second tap</h3>
+    <ul>
+      <li>Every tool option beyond the 2–4 in the context bar → ⋯.</li>
+      <li>Canvas: paper, units & scale, artboards → Menu ▸ Canvas, and Units in the precision bar. Grid details → Grid's options.</li>
+      <li>Textures → Fill / Gradient's ⋯, and the selected fill's bar.</li>
+      <li>The guide bar → Guide in the precision bar.</li>
+      <li>Copy / Cut / Paste / Duplicate → the selection bar and the long-press menu that exists now.</li>
+      <li>Pencil only, perf, debug, Demo, +2,000 → Settings. The status line shows only with debug on.</li>
+    </ul>
+
+    <h3>How I would build it</h3>
+    <ol>
+      <li>New layout shell in index.html (rail, context bar, precision bar, floating layers) with the old option rows moved into popovers — the tool code stays as it is, only where its controls live changes.</li>
+      <li>A table per tool: category, icon, the 2–4 context-bar controls (by their existing element ids), the rest goes to ⋯.</li>
+      <li>Precision bar wired to the existing grid, snap, guide and symmetry settings; Canvas and Textures into the menu and popovers.</li>
+      <li>Then the details: left-handed mirror, collapsed layers, keyboard focus, iPad touch sizes (44 pt).</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const I = {
+  pen: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
+  line: '<path d="M6.5 17.5l11-11"/><circle cx="5" cy="19" r="1.7"/><circle cx="19" cy="5" r="1.7"/>',
+  shape: '<rect x="3.5" y="9.5" width="10" height="10" rx="1"/><circle cx="15.5" cy="8.5" r="5"/>',
+  fill: '<path d="M5 11l6-6 7 7-6 6z"/><path d="M5 11h13"/><path d="M19.5 15s2 2.3 2 3.5a2 2 0 0 1-4 0c0-1.2 2-3.5 2-3.5z"/>',
+  gradient: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M8 4.5v15" opacity=".25"/><path d="M12 4.5v15" opacity=".5"/><path d="M16 4.5v15" opacity=".8"/>',
+  erase: '<path d="M7 20h13"/><path d="M4.5 14.5l9-9 6 6-8 8H9z"/><path d="M9 10l6 6"/>',
+  mask: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
+  pick: '<path d="M14.5 3.5l6 6-2.5 2.5-6-6z"/><path d="M13.5 7.5l-8 8-1 4 4-1 8-8"/>',
+  brush: '<path d="M18 3l3 3-9 9-3-3z"/><path d="M9 12c-3 0-4 2-4 4s-.8 3-2 4c4.5 0 8.5-1 8.5-5"/>',
+  airbrush: '<path d="M3 14h9l3-3h3"/><path d="M7 14v5h3"/><circle cx="20.5" cy="6" r=".9"/><circle cx="17.5" cy="4.5" r=".9"/><circle cx="21" cy="10" r=".9"/><circle cx="18" cy="8" r=".9"/>',
+  pxerase: '<rect x="5" y="8" width="14" height="8" rx="2" transform="rotate(-35 12 12)"/><path d="M5 20.5h14"/>',
+  smudge: '<path d="M10 13V5a1.5 1.5 0 0 1 3 0v6"/><path d="M13 11a1.5 1.5 0 0 1 3 0v1a1.5 1.5 0 0 1 3 0v3c0 3-2 6-6 6h-1c-3 0-4.5-2.5-5.5-4.5l-1.2-2.3a1.4 1.4 0 0 1 2.4-1.4L10 15"/>',
+  blur: '<path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/><path d="M9 15a3 3 0 0 0 3 3" opacity=".5"/>',
+  transform: '<rect x="5" y="5" width="14" height="14"/><rect x="3" y="3" width="4" height="4" fill="#fff"/><rect x="17" y="3" width="4" height="4" fill="#fff"/><rect x="3" y="17" width="4" height="4" fill="#fff"/><rect x="17" y="17" width="4" height="4" fill="#fff"/>',
+  trim: '<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 18M8 15.5L20 6"/>',
+  split: '<path d="M3 15c3-5 5-6 7.5-6"/><path d="M13.5 9c2.5 0 4.5 1 7.5 6"/><path d="M12 4v16" stroke-dasharray="2 2.5"/>',
+  break: '<path d="M3 16c2-5 4-7 6.5-8"/><path d="M15 8c3 1 5 3 6 8"/><path d="M10.8 4.5l3 3M13.8 4.5l-3 3"/>',
+  join: '<path d="M3 18c3 0 5-2.5 6-6"/><path d="M15 12c1 3.5 3 6 6 6"/><path d="M9 12h6"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/>',
+  lengthen: '<path d="M3 12h11"/><path d="M14 12h7" stroke-dasharray="2 2"/><path d="M18 9l3 3-3 3"/><path d="M3 9v6"/>',
+  offset: '<path d="M4 18c2-8 6-12 16-12"/><path d="M8.5 20.5c2-6 5-9 11.5-9" stroke-dasharray="3 2"/>',
+  fillet: '<path d="M5 20v-8a7 7 0 0 1 7-7h8"/><path d="M5 9V5h4" stroke-dasharray="1.5 2" opacity=".5"/>',
+  chamfer: '<path d="M5 20V11l6-6h9"/><path d="M5 9V5h4" stroke-dasharray="1.5 2" opacity=".5"/>',
+  blend: '<path d="M3 18c4 0 5-3 6-6"/><path d="M15 6c2 0 4-.3 6-1"/><path d="M9 12c1-3 3-6 6-6" stroke-dasharray="2 2"/>',
+  dimension: '<path d="M4 7v10M20 7v10M5 12h14"/><path d="M7.5 9.5L5 12l2.5 2.5M16.5 9.5L19 12l-2.5 2.5"/>',
+  text: '<path d="M5 7V4.5h14V7M12 4.5v15M9 19.5h6"/>',
+  measure: '<rect x="2.5" y="8" width="19" height="8" rx="1"/><path d="M6 8v3M9 8v2M12 8v3M15 8v2M18 8v3"/>',
+  select: '<path d="M6 3l13 8-6 1.4L9.6 19z" fill="currentColor"/>',
+  points: '<path d="M6 3l13 8-6 1.4L9.6 19z"/>',
+  move: '<path d="M12 3v18M3 12h18M9.5 5.5L12 3l2.5 2.5M9.5 18.5L12 21l2.5-2.5M5.5 9.5L3 12l2.5 2.5M18.5 9.5L21 12l-2.5 2.5"/>',
+  rotate: '<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v4.5h-4.5"/>',
+  scale: '<rect x="3.5" y="11.5" width="9" height="9"/><path d="M12.5 11.5l7-7M15 4.5h4.5V9"/>',
+  mirror: '<path d="M12 3v18" stroke-dasharray="2 2.2"/><path d="M9 7L3.5 18H9zM15 7l5.5 11H15z"/>',
+  stretch: '<rect x="3" y="7" width="8" height="10"/><path d="M11 7h3M11 17h3"/><path d="M14 12h7M18 9l3 3-3 3"/>',
+  array: '<rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/>',
+  lattice: '<path d="M3 6.5c6-3 12 3 18 0M3 12c6-3 12 3 18 0M3 17.5c6-3 12 3 18 0M7.5 5v14.5M12 6.5v12M16.5 5v14.5"/>',
+  deform: '<path d="M3 16c4 0 4-6 9-6s5 6 9 6"/><circle cx="12" cy="9.5" r="4.5" stroke-dasharray="2 2"/>',
+  grid: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/>',
+  snap: '<path d="M6 4v8a6 6 0 0 0 12 0V4"/><path d="M10 4v8a2 2 0 0 0 4 0V4"/><path d="M6 8h4M14 8h4"/>',
+  guide: '<ellipse cx="12" cy="12" rx="9" ry="5.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
+  sym: '<path d="M12 3v18" stroke-dasharray="2 2.2"/><path d="M9.5 7C5 8 4 13.5 8.5 17M14.5 7C19 8 20 13.5 15.5 17"/>',
+  units: '<rect x="2.5" y="8" width="19" height="8" rx="1"/><path d="M6 8v3M9 8v2M12 8v3M15 8v2M18 8v3"/>',
+  eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/>',
+  eyeoff: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><path d="M4 4l16 16"/>',
+  more: '<circle cx="6" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="18" cy="12" r="1.4" fill="currentColor"/>',
+  chev: '<path d="M7 10l5 5 5-5"/>',
+  gline: '<path d="M4 18L20 6"/>', garc: '<path d="M4 18a10 10 0 0 1 16-10"/>', gangle: '<path d="M20 6L5 18h15"/>',
+  gell: '<ellipse cx="12" cy="12" rx="9" ry="5"/>', gcirc: '<circle cx="12" cy="12" r="8"/>', grect: '<rect x="4" y="6" width="16" height="12"/>',
+  gpersp: '<path d="M2 18l10-12 10 12M7 18l5-12 5 12"/>', giso: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12v9M12 12l8-4.5M12 12L4 7.5"/>',
+};
+const ico = (k, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24">${I[k] || ""}</svg>`;
+
+// controls: s = segmented, n = number, t = toggle, b = button, c = colour, h = hint
+const PEN_MORE = ["taper ends", "pressure → width", "pressure → opacity", "tilt → width", "comb", "CV · fair", "hold to shape", "brush engine ▸"];
+const TOOLS = {
+  pen: { n: "Pen", k: "P", c: "draw", pre: true, ctx: [["n", "width", "2.4", "px"], ["n", "opacity", "100", "%"], ["n", "smoothing", "40", "%"]], more: PEN_MORE },
+  line: { n: "Line", k: "L", c: "draw", pre: true, ctx: [["n", "width", "2.4", "px"], ["n", "angle step", "15", "°"], ["t", "from centre"]], more: ["snap to ends", "snap to crossings", "type length after drawing"] },
+  shape: { n: "Shape", k: "R", c: "draw", pre: true, ctx: [["s", ["Polyline", "Rect", "Ellipse", "Circle", "Arc"], 1], ["n", "corner", "0", "mm"]], more: ["from centre", "type size after drawing", "fill closed shapes"] },
+  fill: { n: "Fill", k: "F", c: "draw", ctx: [["s", ["Colour", "Texture"], 0], ["c", "#7aa7e8"], ["n", "gap close", "2", "px"]], more: ["texture ▸ (paper, cross, dot, metal…)", "texture scale", "texture rotate", "tint with the fill colour", "import texture…"] },
+  gradient: { n: "Gradient", k: "G", c: "draw", ctx: [["s", ["Linear", "Radial"], 0], ["c", "#2f6fed"], ["c", "#ffffff"]], more: ["swap colours", "steps", "live (follows the shape)"] },
+  erase: { n: "Erase", k: "E", c: "draw", ctx: [["s", ["Whole stroke", "Cut"], 1], ["n", "size", "12", "px"]], more: ["erase fills too", "only this layer"] },
+  mask: { n: "Mask", k: "M", c: "draw", ctx: [["s", ["Hide", "Reveal"], 0], ["n", "size", "40", "px"], ["n", "hardness", "60", "%"]], more: ["show mask overlay", "invert mask", "delete mask"] },
+  pick: { n: "Eyedropper", k: "I", c: "draw", ctx: [["s", ["Ink", "Fill"], 0], ["h", "tap to pick, returns to the last tool"]], more: [] },
+  brush: { n: "Brush", k: "B", c: "draw", pre: true, ctx: [["n", "size", "18", "px"], ["n", "opacity", "100", "%"], ["n", "flow", "70", "%"]], more: ["hardness", "spacing", "pressure → size", "pressure → opacity", "texture grain"] },
+  airbrush: { n: "Airbrush", k: "", c: "draw", pre: true, ctx: [["n", "size", "60", "px"], ["n", "flow", "20", "%"], ["n", "opacity", "80", "%"]], more: ["pressure → flow", "spread", "texture grain"] },
+  pxerase: { n: "Eraser", k: "E", c: "draw", pre: true, ctx: [["n", "size", "30", "px"], ["n", "hardness", "50", "%"]], more: ["pressure → size"] },
+  smudge: { n: "Smudge", k: "", c: "draw", ctx: [["n", "size", "30", "px"], ["n", "strength", "50", "%"]], more: ["finger painting"] },
+  blur: { n: "Blur", k: "", c: "draw", ctx: [["n", "size", "40", "px"], ["n", "strength", "40", "%"]], more: [] },
+  bucket: { n: "Bucket", k: "F", c: "draw", ctx: [["c", "#7aa7e8"], ["n", "tolerance", "12", "%"]], more: ["regions from a vector layer ▸", "anti-alias"] },
+  transform: { n: "Transform", k: "", c: "draw", ctx: [["h", "drag to move · corners scale · round handle rotates"]], more: ["reset"] },
+  trim: { n: "Trim", k: "T", c: "draft", v: true, ctx: [["s", ["Trim", "Extend"], 0], ["h", "⇧ swaps while held"]], more: ["trim to selected strokes only"] },
+  split: { n: "Split", k: "K", c: "draft", ctx: [["h", "tap a stroke to cut it in two"]], more: [] },
+  break: { n: "Break", k: "X", c: "draft", v: true, ctx: [["s", ["Break", "Split"], 0], ["n", "gap", "0", "mm"], ["h", "drag along a stroke to remove a part"]], more: ["snap to crossings"] },
+  join: { n: "Join", k: "Z", c: "draft", ctx: [["n", "gap", "1", "mm"], ["b", "join selected"]], more: ["make closed when it comes round"] },
+  lengthen: { n: "Lengthen", k: "", c: "draft", ctx: [["s", ["Delta", "%", "Total"], 0], ["n", "", "+10", "mm"]], more: ["dynamic (drag from the end)"] },
+  offset: { n: "Offset", k: "O", c: "draft", ctx: [["n", "distance", "5", "mm"], ["n", "copies", "1", ""], ["s", ["Round", "Sharp"], 0]], more: ["both sides", "delete original"] },
+  fillet: { n: "Fillet", k: "J", c: "draft", ctx: [["n", "radius", "4", "mm"], ["b", "round all"]], more: ["trim the ends", "keep the corner"] },
+  chamfer: { n: "Chamfer", k: "H", c: "draft", ctx: [["n", "distance", "3", "mm"], ["b", "chamfer all"]], more: ["distance × angle", "second distance"] },
+  blend: { n: "Blend", k: "B", c: "draft", ctx: [["n", "tension", "50", "%"], ["t", "join", true]], more: ["continuity: G1 / G2"] },
+  dimension: { n: "Dimension", k: "", c: "draft", ctx: [["s", ["Auto", "Aligned", "Radius", "Angle"], 0], ["n", "decimals", "1", ""]], more: ["arrow style", "text size", "units → Precision ▸ Units"] },
+  text: { n: "Text", k: "", c: "draft", ctx: [["b", "Inter ▾"], ["n", "size", "14", "pt"], ["s", ["B", "I"], -1], ["b", "to outlines"]], more: ["line height", "alignment", "Google Fonts…"] },
+  measure: { n: "Measure", k: "", c: "draft", v: true, ctx: [["s", ["Ruler", "Protractor"], 0], ["t", "keep as dimension"]], more: [] },
+  points: { n: "Edit points", k: "A", c: "edit", ctx: [["h", "tap a stroke · drag its points · double-tap adds"]], more: ["show handles", "smooth / corner"] },
+  move: { n: "Move", k: "U", c: "edit", ctx: [["n", "dx", "0", "mm"], ["n", "dy", "0", "mm"], ["t", "keep original"], ["b", "apply"]], more: [] },
+  rotate: { n: "Rotate", k: "C", c: "edit", ctx: [["n", "angle", "0", "°"], ["b", "↺ 90"], ["b", "↻ 90"], ["t", "keep original"]], more: ["angle step"] },
+  scale: { n: "Scale", k: "S", c: "edit", ctx: [["n", "factor", "100", "%"], ["t", "uniform", true], ["t", "keep original"]], more: ["scale stroke widths"] },
+  mirror: { n: "Mirror", k: "Q", c: "edit", ctx: [["b", "↔"], ["b", "↕"], ["t", "keep original", true]], more: [] },
+  stretch: { n: "Stretch", k: "Y", c: "edit", ctx: [["n", "dx", "0", "mm"], ["n", "dy", "0", "mm"], ["b", "apply"]], more: [] },
+  array: { n: "Array", k: "N", c: "edit", ctx: [["s", ["Grid", "Polar"], 0], ["n", "cols", "3", ""], ["n", "rows", "1", ""]], more: ["spacing x / y", "polar: count, angle, rotate copies"] },
+  warp: { n: "Lattice", k: "W", c: "edit", ctx: [["s", ["Bend", "Arc", "Bulge", "Wave", "Twist", "Taper"], 0], ["n", "amount", "30", "%"]], more: ["grid 4 × 4", "skew", "reset"] },
+  deform: { n: "Deform", k: "D", c: "edit", ctx: [["n", "size", "60", "px"], ["n", "strength", "50", "%"]], more: ["fills follow"] },
+  select: { n: "Select", k: "V", c: "edit", ctx: [["s", ["Tap", "Box", "Lasso"], 0], ["h", "tap strokes and fills · ⇧ adds"]], more: ["select same colour", "select same width", "select all on layer"] },
+};
+const ICON_OF = { warp: "lattice", pick: "pick" };
+const SETS = {
+  draw: { vector: ["pen", "line", "shape", "fill", "gradient", "erase", "mask", "pick"], paint: ["brush", "airbrush", "pxerase", "smudge", "blur", "bucket", "gradient", "mask", "pick", "transform"] },
+  draft: ["trim", "break", "join", "lengthen", "offset", "fillet", "chamfer", "blend", "dimension", "text", "measure"],
+  edit: ["points", "move", "rotate", "scale", "mirror", "stretch", "array", "warp", "deform"],
+};
+const PENS = [
+  { n: "Fine liner", w: 1.2, col: "#1d1d1f", a: 1 }, { n: "Fine liner 2", w: 2.4, col: "#1d1d1f", a: 1 }, { n: "Construction", w: 0.8, col: "#7a9cc6", a: .8 },
+  { n: "Axis", w: 0.8, col: "#d13b2e", a: 1, dash: "6 2 1 2" }, { n: "Hidden edge", w: 1, col: "#1d1d1f", a: 1, dash: "4 3" }, { n: "Hatch 45°", w: 0.8, col: "#555", a: 1, hatch: true },
+  { n: "Sketch pencil", w: 1.6, col: "#5a5a5e", a: .55 }, { n: "Ink", w: 4, col: "#111", a: 1 }, { n: "Grey marker", w: 12, col: "#8e8e93", a: .35 }, { n: "Wash", w: 18, col: "#7fb5e6", a: .25 },
+];
+const BRUSHES = [{ n: "Round", w: 6, col: "#2b2b2b", a: 1 }, { n: "Soft", w: 14, col: "#2b2b2b", a: .4 }, { n: "Chalk", w: 8, col: "#444", a: .7 }, { n: "Spray", w: 22, col: "#5a7fbf", a: .2 }];
+const LAYERS = [
+  { n: "Annotations", k: "V", op: 100 }, { n: "Outlines", k: "V", op: 100 }, { n: "Fills", k: "V", op: 100 },
+  { n: "Construction", k: "V", op: 60 }, { n: "Scan", k: "P", op: 54 }, { n: "Reference", k: "P", op: 30, off: true },
+];
+const st = { cat: "draw", tool: "pen", last: { draw: "pen", draft: "fillet", edit: "move" }, layer: 1, pen: 1, brush: 0, color: "#1d1d1f",
+  grid: false, snap: true, guide: null, sym: false, sel: false, ctxVals: {} };
+const kindOf = () => (LAYERS[st.layer].k === "P" ? "paint" : "vector");
+const setOf = (c) => (c === "draw" ? SETS.draw[kindOf()] : SETS[c]);
+
+// ── rail ──
+function renderRail() {
+  document.documentElement.style.setProperty("--cat", `var(--${TOOLS[st.tool].c})`);
+  for (const b of $("cats").children) b.classList.toggle("on", b.dataset.c === st.cat);
+  $("tools").innerHTML = setOf(st.cat).map((t) => `<button class="tool${t === st.tool ? " on" : ""}${TOOLS[t].v ? " var" : ""}" data-t="${t}" title="${TOOLS[t].n}${TOOLS[t].k ? " (" + TOOLS[t].k + ")" : ""}">${ico(ICON_OF[t] || t)}<small>${TOOLS[t].n}</small></button>`).join("");
+  $("pinned").innerHTML = `<button class="tool${st.tool === "select" ? " on" : ""}" data-t="select" title="Select (V)">${ico("select")}<small>Select</small></button>`;
+}
+$("cats").onclick = (e) => { const b = e.target.closest(".cat"); if (!b) return; st.cat = b.dataset.c; let t = st.last[st.cat]; if (!setOf(st.cat).includes(t)) t = setOf(st.cat)[0]; setTool(t); };
+$("rail").addEventListener("click", (e) => { const b = e.target.closest(".tool"); if (b) setTool(b.dataset.t); });
+function setTool(t) {
+  st.tool = t; const c = TOOLS[t].c; if (t !== "select") { st.cat = c; st.last[c] = t; }
+  if (t !== "select") st.sel = false;
+  closePop(); renderRail(); renderStack(); renderCtx(); draw();
+}
+
+// ── preset stack ──
+function strokeSvg(p) {
+  const d = "M4 15 C14 4, 22 4, 27 11 S40 19, 46 8";
+  if (p.hatch) return `<svg viewBox="0 0 50 22"><path d="M6 18l8-14M13 18l8-14M20 18l8-14M27 18l8-14M34 18l8-14" stroke="${p.col}" stroke-width="1.1" fill="none"/></svg>`;
+  return `<svg viewBox="0 0 50 22"><path d="${d}" stroke="${p.col}" stroke-opacity="${p.a}" stroke-width="${Math.min(p.w, 9)}" stroke-linecap="round" fill="none" ${p.dash ? `stroke-dasharray="${p.dash}"` : ""}/></svg>`;
+}
+const presetList = () => (kindOf() === "paint" ? BRUSHES : PENS);
+function renderStack() {
+  const show = !!TOOLS[st.tool].pre; $("stack").hidden = !show; if (!show) return;
+  const list = presetList(), cur = kindOf() === "paint" ? st.brush : st.pen;
+  $("bColor").style.background = st.color;
+  $("recent").innerHTML = ["#1d1d1f", "#d13b2e", "#2f6fed", "#8e8e93"].map((c) => `<button data-c="${c}" style="background:${c}"></button>`).join("");
+  $("presets").innerHTML = list.map((p, i) => `<button class="pre${i === cur ? " on" : ""}" data-i="${i}" title="${p.n}">${strokeSvg(p)}<small>${p.w}</small><span class="pn">${p.n}</span></button>`).join("") + `<button class="addp" title="New preset from the current settings">+</button>`;
+}
+$("presets").onclick = (e) => { const b = e.target.closest(".pre"); if (!b) return; if (kindOf() === "paint") st.brush = +b.dataset.i; else st.pen = +b.dataset.i; const p = presetList()[+b.dataset.i]; st.color = p.col; st.ctxVals = {}; renderStack(); renderCtx(); };
+$("recent").onclick = (e) => { const b = e.target.closest("button"); if (b) { st.color = b.dataset.c; renderStack(); } };
+$("bColor").onclick = (e) => openPop(e.currentTarget, `<h4>Colour</h4><div class="pal">${["#1d1d1f", "#55555a", "#8e8e93", "#c7c7cc", "#ffffff", "#d13b2e", "#ef8a2c", "#f2c94c", "#5bbf6a", "#3aa0d8", "#2f6fed", "#8b5cf6", "#e889b4", "#7a9cc6", "#a0785a", "#2a6f5e", "#b5179e", "#000"].map((c) => `<button data-c="${c}" style="background:${c}"></button>`).join("")}</div><div class="hr"></div><button class="mi">Colour wheel…<span class="k">◎</span></button><button class="mi">Hex / RGB…</button>`, (p) => p.querySelector(".pal").onclick = (ev) => { const b = ev.target.closest("button"); if (b) { st.color = b.dataset.c; renderStack(); closePop(); } }, "right");
+
+// ── context bar ──
+function ctxPen() {
+  const p = presetList()[kindOf() === "paint" ? st.brush : st.pen];
+  return [["n", kindOf() === "paint" ? "size" : "width", String(p.w), "px"], ["n", "opacity", String(Math.round(p.a * 100)), "%"], ["n", "smoothing", "40", "%"]];
+}
+function renderCtx() {
+  const T = TOOLS[st.tool];
+  $("ctxName").innerHTML = `${ico(ICON_OF[st.tool] || st.tool)}<span>${T.n}</span>`;
+  const sel = st.sel && st.tool === "select";
+  $("selbar").hidden = !sel; $("ctxBody").hidden = sel;
+  if (sel) {
+    $("selbar").innerHTML = `<span class="hint">3 selected</span><button class="sw" style="background:#1d1d1f" title="Ink colour"></button><button class="txt">2.4 px</button><button class="txt">Copy</button><button class="txt">Cut</button><button class="txt">Duplicate</button><button class="txt">Layer ▾</button><button class="txt del">Delete</button>`;
+    return;
+  }
+  const ctl = T.pre && (st.tool === "pen" || st.tool === "brush" || st.tool === "airbrush" || st.tool === "pxerase" || st.tool === "line") ? ctxPen().concat(st.tool === "line" ? [["t", "from centre"]] : []) : T.ctx;
+  $("ctxBody").innerHTML = ctl.map((c, i) => {
+    if (c[0] === "s") return `<div class="seg" data-i="${i}">${c[1].map((o, j) => `<button class="${j === (st.ctxVals[st.tool + i] ?? c[2]) ? "on" : ""}" data-j="${j}">${o}</button>`).join("")}</div>`;
+    if (c[0] === "n") return `<button class="num" title="Tap to type · drag sideways to change">${c[1] ? `<span>${c[1]}</span>` : ""}<b>${c[2]}</b><span>${c[3]}</span></button>`;
+    if (c[0] === "t") return `<button class="tg${(st.ctxVals[st.tool + i] ?? c[2]) ? " on" : ""}" data-i="${i}">${c[1]}</button>`;
+    if (c[0] === "b") return `<button class="pbtn">${c[1]}</button>`;
+    if (c[0] === "c") return `<button class="sw" style="background:${c[1]}"></button>`;
+    return `<span class="hint">${c[1]}</span>`;
+  }).join("");
+}
+$("ctxBody").onclick = (e) => {
+  const s = e.target.closest(".seg button"); if (s) { const i = +s.parentNode.dataset.i; st.ctxVals[st.tool + i] = +s.dataset.j; renderCtx(); return; }
+  const t = e.target.closest(".tg"); if (t) { const i = +t.dataset.i, c = TOOLS[st.tool].ctx[i] || []; st.ctxVals[st.tool + i] = !(st.ctxVals[st.tool + i] ?? c[2]); renderCtx(); }
+};
+$("bMore").onclick = (e) => {
+  const T = TOOLS[st.tool], m = T.more || [];
+  openPop(e.currentTarget, `<h4>${T.n} settings<em>${T.k ? "key " + T.k : ""}</em></h4>` + (m.length ? m.map((x, i) => x.endsWith("▸") || x.endsWith("…") ? `<button class="mi">${x.replace(" ▸", "")}<span class="k">›</span></button>` : `<div class="row"><label>${x}</label><span class="sw-t${i % 3 === 0 ? " on" : ""}"></span></div>`).join("") : `<div class="row" style="color:var(--faint)">No other settings.</div>`) + (T.pre ? `<div class="hr"></div><button class="mi">Save as new preset</button><button class="mi">Manage presets…</button>` : ""), (p) => p.onclick = (ev) => { const sw = ev.target.closest(".row")?.querySelector(".sw-t"); if (sw) sw.classList.toggle("on"); });
+};
+
+// ── precision bar ──
+const GUIDES = [["gline", "Line"], ["garc", "Arc"], ["gangle", "Angle"], ["gell", "Ellipse"], ["gcirc", "Circle"], ["grect", "Rectangle"], ["gpersp", "Perspective"], ["giso", "Isometric"]];
+function renderPrec() {
+  const item = (k, icon, name, on, opt) => `<div class="pc${on ? " on" : ""}" data-k="${k}"><button class="t" data-a="tog">${ico(icon)}<span>${name}</span></button><button class="o" data-a="opt"><span class="lbl">${opt}</span>${ico("chev")}</button></div>`;
+  $("prec").innerHTML = item("grid", "grid", "Grid", st.grid, st.grid ? "10 mm" : "off") + item("snap", "snap", "Snap", st.snap, "ends, crossings") + item("guide", "guide", "Guide", !!st.guide, st.guide || "none") + item("sym", "sym", "Symmetry", st.sym, st.sym ? "vertical" : "off") + `<span class="sep"></span>` + item("units", "units", "1 : 1", true, "mm");
+}
+$("prec").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return; const k = b.closest(".pc").dataset.k, a = b.dataset.a;
+  if (a === "tog") { if (k === "grid") st.grid = !st.grid; if (k === "snap") st.snap = !st.snap; if (k === "sym") st.sym = !st.sym; if (k === "guide") st.guide = st.guide ? null : "Ellipse"; if (k === "units") return precOpt(b, k); renderPrec(); draw(); return; }
+  precOpt(b, k);
+};
+function precOpt(anchor, k) {
+  const html = {
+    grid: `<h4>Grid</h4><div class="row"><label>Show grid</label><span class="sw-t${st.grid ? " on" : ""}" data-x="grid"></span></div><div class="row"><label>Spacing</label><input type="range" min="1" max="50" value="10"><output>10 mm</output></div><div class="row"><label>Subdivisions</label><input type="range" min="1" max="10" value="5"><output>5</output></div><div class="hr"></div><button class="mi">Square<span class="k">✓</span></button><button class="mi">Dots</button><button class="mi">Isometric</button><button class="mi">Perspective (1 / 2 / 3 point)</button>`,
+    snap: `<h4>Snap to</h4>${["Ends", "Crossings", "Centres", "Corners", "Grid", "Tangents", "Angle step 15°"].map((x, i) => `<div class="row"><label>${x}</label><span class="sw-t${i < 3 ? " on" : ""}"></span></div>`).join("")}`,
+    guide: `<h4>Guide<em>strokes started near it follow it</em></h4><div class="gtypes">${GUIDES.map(([ic, n]) => `<button class="${st.guide === n ? "on" : ""}" data-g="${n}">${ico(ic)}<span>${n}</span></button>`).join("")}</div><div class="hr"></div><div class="row"><label>Parallel copies</label><span class="sw-t on"></span></div><button class="mi" data-g="">Hide guide</button>`,
+    sym: `<h4>Symmetry</h4><div class="row"><label>On</label><span class="sw-t${st.sym ? " on" : ""}" data-x="sym"></span></div><div class="hr"></div><button class="mi">Vertical<span class="k">✓</span></button><button class="mi">Horizontal</button><button class="mi">Both</button><button class="mi">Radial…</button>`,
+    units: `<h4>Units & scale</h4><button class="mi">Millimetres<span class="k">✓</span></button><button class="mi">Centimetres</button><button class="mi">Inches</button><button class="mi">Pixels</button><div class="hr"></div><div class="row"><label>Drawing scale</label><b>1 : 1</b></div><button class="mi">Set scale from a measured line…</button>`,
+  }[k];
+  openPop(anchor, html, (p) => p.onclick = (ev) => {
+    const g = ev.target.closest("[data-g]"); if (g) { st.guide = g.dataset.g || null; renderPrec(); closePop(); draw(); return; }
+    const sw = ev.target.closest(".row")?.querySelector(".sw-t"); if (sw) { sw.classList.toggle("on"); if (sw.dataset.x) { st[sw.dataset.x] = sw.classList.contains("on"); renderPrec(); draw(); } }
+  }, "up");
+}
+
+// ── layers ──
+const thumb = (i) => [
+  `<path d="M8 30h22M14 12h18" stroke="#2f6fed" stroke-width="1.5"/><text x="34" y="14" font-size="6" fill="#2f6fed">R 4</text>`,
+  `<rect x="10" y="10" width="26" height="12" rx="3" stroke="#222" fill="none"/><path d="M16 22l-4 16h7l3-16" stroke="#222" fill="none"/><circle cx="44" cy="16" r="4" stroke="#222" fill="none"/>`,
+  `<rect x="10" y="10" width="26" height="12" rx="3" fill="#a9c6ef"/><path d="M16 22l-4 16h7l3-16z" fill="#a9c6ef"/>`,
+  `<path d="M4 16h52M20 2v42M4 40l52-30" stroke="#7a9cc6" stroke-width=".8"/>`,
+  `<rect x="6" y="6" width="48" height="34" fill="#e9e6df"/><path d="M12 30c10-14 20-14 34-8" stroke="#999" stroke-width="3" fill="none" opacity=".5"/>`,
+  `<rect x="10" y="8" width="40" height="30" fill="#ddd"/><circle cx="24" cy="20" r="6" fill="#bbb"/>`,
+][i];
+function renderLayers() {
+  $("llist").innerHTML = LAYERS.map((L, i) => `<div class="ly${i === st.layer ? " on" : ""}" data-i="${i}"><div class="th"><svg viewBox="0 0 60 46">${thumb(i)}</svg><em>${L.k === "P" ? "PAINT" : "VECTOR"}</em></div><div class="lm"><div>${L.n}</div><small>${L.op}%</small></div><button class="det" title="Layer details">${ico("more")}</button><button class="eye${L.off ? " off" : ""}" title="Show / hide">${ico(L.off ? "eyeoff" : "eye")}</button></div>`).join("");
+}
+$("llist").onclick = (e) => {
+  const row = e.target.closest(".ly"); if (!row) return; const i = +row.dataset.i;
+  if (e.target.closest(".eye")) { LAYERS[i].off = !LAYERS[i].off; renderLayers(); draw(); return; }
+  if (e.target.closest(".det")) return layerDetails(e.target.closest(".det"), i);
+  const was = kindOf(); st.layer = i; renderLayers();
+  if (was !== kindOf() && st.cat === "draw") { const t = setOf("draw").includes(st.last.draw) ? st.last.draw : setOf("draw")[0]; setTool(t); toastMsg(kindOf() === "paint" ? "Paint layer: the Draw tools switch to the paint brushes" : "Vector layer: the Draw tools switch back to the pens"); }
+  else if (was !== kindOf()) { renderRail(); renderStack(); }
+};
+function layerDetails(anchor, i) {
+  const L = LAYERS[i];
+  openPop(anchor, `<h4>${L.n}<em>${L.k === "P" ? "paint layer" : "vector layer"}</em></h4><div class="row"><label>Opacity</label><input type="range" min="0" max="100" value="${L.op}"><output>${L.op}%</output></div><button class="mi">Blend mode<span class="k">Normal ›</span></button><div class="row"><label>Lock</label><span class="sw-t"></span></div><div class="hr"></div><button class="mi">Add mask</button><button class="mi">Clip to selected fills</button>${L.k === "V" ? `<button class="mi">Fill regions from<span class="k">This layer ›</span></button>` : ""}<div class="hr"></div><button class="mi">Rename</button><button class="mi">Duplicate</button><button class="mi">Group</button><button class="mi">Merge down</button><button class="mi" style="color:#d13b2e">Delete layer</button>`, (p) => { const r = p.querySelector("input"); r.oninput = () => { L.op = +r.value; p.querySelector("output").textContent = r.value + "%"; renderLayers(); }; }, "left");
+}
+$("bAddL").onclick = (e) => openPop(e.currentTarget, `<h4>New layer</h4><button class="mi">${ico("pen")}Vector layer<span class="k">strokes & fills</span></button><button class="mi">${ico("brush")}Paint layer<span class="k">pixels</span></button><button class="mi">${ico("array")}Group</button><button class="mi">Import image as layer…</button>`, null, "left");
+$("bMini").onclick = () => { $("layers").classList.toggle("mini"); $("bMini").innerHTML = ico($("layers").classList.contains("mini") ? "chev" : "chev").replace(I.chev, $("layers").classList.contains("mini") ? '<path d="M15 6l-6 6 6 6"/>' : '<path d="M9 6l6 6-6 6"/>'); };
+$("bLayers").onclick = () => { const h = $("layers").style.display === "none"; $("layers").style.display = h ? "" : "none"; $("bLayers").classList.toggle("on", h); };
+
+// ── menus ──
+$("bMenu").onclick = (e) => openPop(e.currentTarget, `<h4>fillcore</h4><button class="mi">New drawing<span class="k">⌘N</span></button><button class="mi">Open…<span class="k">⌘O</span></button><button class="mi">Save<span class="k">⌘S</span></button><button class="mi">Import image…</button><div class="hr"></div><button class="mi">Canvas & paper…</button><button class="mi">Artboards…</button><button class="mi">Textures…</button><div class="hr"></div><button class="mi">Demo drawing</button><button class="mi" style="color:#d13b2e">Clear…</button>`, null, "down");
+$("bDoc").onclick = (e) => openPop(e.currentTarget, `<h4>Document</h4><button class="mi">Rename</button><button class="mi">Duplicate</button><button class="mi dim">Massage gun · 6 layers · 142 strokes</button>`, null, "down");
+$("bShare").onclick = (e) => openPop(e.currentTarget, `<h4>Export</h4><button class="mi">PNG<span class="k">image</span></button><button class="mi">SVG<span class="k">vector</span></button><button class="mi">PDF</button><button class="mi">DXF<span class="k">CAD</span></button><div class="hr"></div><button class="mi">Selection only</button><button class="mi">Current artboard</button>`, null, "down");
+$("bGear").onclick = (e) => openPop(e.currentTarget, `<h4>Settings</h4><div class="row"><label>Pencil only (fingers pan)</label><span class="sw-t on"></span></div><div class="row"><label>Left-handed layout</label><span class="sw-t${document.body.classList.contains("lefty") ? " on" : ""}" data-x="lefty"></span></div><div class="row"><label>Show tool labels</label><span class="sw-t on"></span></div><div class="hr"></div><h4>Developer</h4><div class="row"><label>Speed readout ⏱</label><span class="sw-t"></span></div><div class="row"><label>Debug overlay</label><span class="sw-t"></span></div><button class="mi">Add 2,000 strokes</button>`, (p) => p.onclick = (ev) => { const sw = ev.target.closest(".row")?.querySelector(".sw-t"); if (!sw) return; sw.classList.toggle("on"); if (sw.dataset.x === "lefty") document.body.classList.toggle("lefty", sw.classList.contains("on")); }, "down");
+$("bNotes").onclick = () => { $("notes").hidden = false; };
+$("bNotesX").onclick = () => { $("notes").hidden = true; };
+$("bZones").onclick = () => { document.body.classList.toggle("zones"); $("bZones").textContent = document.body.classList.contains("zones") ? "Hide zones" : "Show zones"; $("notes").hidden = true; };
+
+// ── popover ──
+let popAnchor = null;
+function openPop(anchor, html, init, dir = "down") {
+  if (popAnchor === anchor) return closePop();
+  closePop(); popAnchor = anchor; anchor.classList.add("open");
+  const p = $("pop"); p.innerHTML = html; p.hidden = false; $("scrim").hidden = false; p.onclick = null; if (init) init(p);
+  const r = anchor.getBoundingClientRect(), W = innerWidth, H = innerHeight, pw = p.offsetWidth, ph = p.offsetHeight;
+  let x = r.left + r.width / 2 - pw / 2, y = r.bottom + 8;
+  if (dir === "up") y = r.top - ph - 8;
+  if (dir === "right") { x = r.right + 10; y = r.top; }
+  if (dir === "left") { x = r.left - pw - 10; y = r.top - 10; }
+  p.style.left = Math.max(8, Math.min(W - pw - 8, x)) + "px"; p.style.top = Math.max(8, Math.min(H - ph - 8, y)) + "px";
+}
+function closePop() { $("pop").hidden = true; $("scrim").hidden = true; if (popAnchor) popAnchor.classList.remove("open"); popAnchor = null; }
+$("scrim").onpointerdown = closePop;
+let toastT = 0;
+function toastMsg(s) { let t = $("toast"); if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "float"; t.style.cssText = "bottom:72px;left:50%;transform:translateX(-50%);padding:10px 16px;font-weight:500;z-index:20"; document.body.appendChild(t); } t.textContent = s; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
+
+// ── canvas: a sample sheet and freehand strokes ──
+const cv = $("cv"), g = cv.getContext("2d"); let DPR = 1;
+const strokes = [];
+function resize() { DPR = devicePixelRatio || 1; cv.width = innerWidth * DPR; cv.height = innerHeight * DPR; cv.style.width = innerWidth + "px"; cv.style.height = innerHeight + "px"; draw(); }
+function sample(c) {
+  const cx = innerWidth / 2 - 40, cy = innerHeight / 2 - 10;
+  const show = (i) => !LAYERS[i].off;
+  c.lineCap = "round"; c.lineJoin = "round";
+  if (show(3)) { c.strokeStyle = "rgba(122,156,198,.6)"; c.lineWidth = .8; c.beginPath(); c.moveTo(cx - 330, cy - 70); c.lineTo(cx + 330, cy - 70); c.moveTo(cx - 120, cy - 230); c.lineTo(cx - 120, cy + 230); c.moveTo(cx - 300, cy + 170); c.lineTo(cx + 260, cy - 190); c.stroke(); }
+  for (let n = 0; n < 3; n++) {
+    const ox = cx - 240 + n * 210, oy = cy - 40, tilt = [0, .18, .38][n];
+    if (show(2)) { c.fillStyle = "rgba(169,198,239,.55)"; c.beginPath(); c.roundRect(ox - 70, oy - 60, 130, 50, 14); c.fill(); c.save(); c.translate(ox - 30, oy - 12); c.rotate(tilt); c.beginPath(); c.roundRect(-18, 0, 36, 120, 10); c.fill(); c.restore(); }
+    if (show(1)) {
+      c.strokeStyle = "#2a2a2c"; c.lineWidth = 1.6; c.beginPath(); c.roundRect(ox - 70, oy - 60, 130, 50, 14); c.stroke();
+      c.save(); c.translate(ox - 30, oy - 12); c.rotate(tilt); c.beginPath(); c.roundRect(-18, 0, 36, 120, 10); c.stroke(); c.restore();
+      c.beginPath(); c.rect(ox + 60, oy - 45, 22, 20); c.stroke(); c.beginPath(); c.arc(ox + 96, oy - 35, 14, 0, 7); c.stroke();
+    }
+  }
+  if (show(0)) { c.strokeStyle = "#d13b2e"; c.fillStyle = "#d13b2e"; c.lineWidth = 1; c.beginPath(); c.moveTo(cx - 310, cy + 120); c.lineTo(cx - 180, cy + 120); c.moveTo(cx - 310, cy + 112); c.lineTo(cx - 310, cy + 128); c.moveTo(cx - 180, cy + 112); c.lineTo(cx - 180, cy + 128); c.stroke(); c.font = "12px -apple-system, system-ui"; c.textAlign = "center"; c.fillText("130 mm", cx - 245, cy + 112); c.textAlign = "left"; c.fillText("R 14", cx + 210, cy - 100); }
+}
+function draw() {
+  if (!g) return; const W = innerWidth, H = innerHeight;
+  g.setTransform(DPR, 0, 0, DPR, 0, 0); g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--paper"); g.fillRect(0, 0, W, H);
+  g.fillStyle = "#fdfdfb"; g.shadowColor = "rgba(0,0,0,.08)"; g.shadowBlur = 20; g.fillRect(40, 40, W - 80, H - 80); g.shadowBlur = 0;
+  if (st.grid) { g.strokeStyle = "rgba(47,111,237,.10)"; g.lineWidth = 1; g.beginPath(); for (let x = 40; x < W - 40; x += 20) { g.moveTo(x + .5, 40); g.lineTo(x + .5, H - 40); } for (let y = 40; y < H - 40; y += 20) { g.moveTo(40, y + .5); g.lineTo(W - 40, y + .5); } g.stroke(); }
+  if (st.sym) { g.strokeStyle = "rgba(224,69,123,.5)"; g.setLineDash([6, 6]); g.beginPath(); g.moveTo(W / 2, 40); g.lineTo(W / 2, H - 40); g.stroke(); g.setLineDash([]); }
+  if (st.guide) { g.strokeStyle = "rgba(47,111,237,.55)"; g.lineWidth = 1.5; g.setLineDash([3, 5]); g.beginPath(); const cx = W / 2 + 120, cy = H / 2 + 120;
+    if (st.guide === "Line") { g.moveTo(cx - 220, cy + 60); g.lineTo(cx + 220, cy - 60); } else if (st.guide === "Circle") g.arc(cx, cy, 90, 0, 7); else if (st.guide === "Rectangle") g.rect(cx - 120, cy - 70, 240, 140); else if (st.guide === "Arc") g.arc(cx, cy + 80, 160, Math.PI * 1.15, Math.PI * 1.85); else if (st.guide === "Angle") { g.moveTo(cx + 150, cy - 100); g.lineTo(cx - 150, cy + 60); g.lineTo(cx + 180, cy + 60); } else g.ellipse(cx, cy, 170, 70, -.2, 0, 7);
+    g.stroke(); g.setLineDash([]); }
+  sample(g);
+  for (const s of strokes) { g.strokeStyle = s.col; g.globalAlpha = s.a; g.lineWidth = s.w; g.lineCap = g.lineJoin = "round"; g.setLineDash(s.dash ? s.dash.split(" ").map(Number) : []); g.beginPath(); s.pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke(); if (st.sym) { g.beginPath(); s.pts.forEach(([x, y], i) => (i ? g.lineTo(W - x, y) : g.moveTo(W - x, y))); g.stroke(); } g.globalAlpha = 1; g.setLineDash([]); }
+  if (st.sel && st.tool === "select") { const cx = innerWidth / 2 - 40, cy = innerHeight / 2 - 10; g.strokeStyle = "#1f9a6a"; g.lineWidth = 1; g.setLineDash([4, 3]); g.strokeRect(cx - 320, cy - 108, 160, 186); g.setLineDash([]); g.fillStyle = "#fff"; for (const [x, y] of [[cx - 320, cy - 108], [cx - 160, cy - 108], [cx - 320, cy + 78], [cx - 160, cy + 78]]) { g.fillRect(x - 4, y - 4, 8, 8); g.strokeRect(x - 4, y - 4, 8, 8); } }
+}
+let cur = null;
+cv.addEventListener("pointerdown", (e) => {
+  closePop();
+  if (st.tool === "select") { st.sel = !st.sel; renderCtx(); draw(); return; }
+  if (!TOOLS[st.tool].pre) { toastMsg(`${TOOLS[st.tool].n}: in the real app this acts on the drawing`); return; }
+  const p = presetList()[kindOf() === "paint" ? st.brush : st.pen];
+  cur = { col: st.color, a: p.a, w: p.w, dash: p.dash, pts: [[e.clientX, e.clientY]] }; strokes.push(cur); cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener("pointermove", (e) => { if (!cur) return; const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e]; for (const q of evs) cur.pts.push([q.clientX, q.clientY]); if (st.tool === "line") cur.pts = [cur.pts[0], cur.pts[cur.pts.length - 1]]; draw(); });
+cv.addEventListener("pointerup", () => (cur = null));
+addEventListener("resize", resize);
+addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.target.tagName === "INPUT") return;
+  if (e.key === "Escape") { closePop(); $("notes").hidden = true; return; }
+  const k = e.key.toUpperCase(); const pool = [...setOf("draw"), ...SETS.draft, ...SETS.edit, "select"]; const t = pool.find((x) => TOOLS[x].k === k);
+  if (t) setTool(t);
+});
+renderRail(); renderStack(); renderCtx(); renderPrec(); renderLayers(); resize();
+if (!sessionStorage.getItem("uiNotesSeen")) { try { sessionStorage.setItem("uiNotesSeen", "1"); } catch {} $("notes").hidden = false; }
+</script>
+</body>
+</html>
