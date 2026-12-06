@@ -2511,7 +2511,7 @@ const cvDown = (e) => {
   guideAtDown = guideCaptures(wx, wy, e); // the outline this stroke follows (guide or parallel copy), or null
   if (guideAtDown) [wx, wy] = guideProject(wx, wy, guideAtDown); // the stroke starts on it
   downAt = [wx, wy];
-  if (cur().locked && !LOCK_OK.has(tool)) { toast(`${cur().name} is locked. Unlock it in the layer's settings (⋯) or tap its lock.`); return; }
+  if (cur().locked && !LOCK_OK.has(tool)) { toast(cur().ref ? `${cur().name} is a reference: draw on another layer (tap it in Layers, or pick the tool again), or make it normal in its ⋯ menu.` : `${cur().name} is locked. Unlock it in the layer's settings (⋯) or tap its lock.`); return; }
   if (!shown(cur())) { toast(`${cur().name} is hidden${cur().visible ? " (its group is hidden)" : ""}. Show it to edit.`); return; }
   if (tool === "mask") { // paint straight into the mask (the picked group's, or the layer's); add or enable it if needed (same undo step)
     const L = maskHost(), from = maskCopy(L.mask);
@@ -5214,13 +5214,22 @@ function addImageLayer(im, name, above = cur(), label = "add image", pre = [], p
   push({ t: "multi", layer: id, label, cmds: [...pre, { t: "layerAdd", id, index: i + 1, snap: L }, ...post] });
   return L;
 }
-function toolPick(t) { // a tool chosen by its button or key: on a 3D layer, a drawing tool moves you to the layer above (made if needed)
-  const L = cur();
-  if (isModelLayer(L) && !M3_TOOLS.has(t)) {
-    const b = [...$("tools").children].find((x) => x.dataset.tool === t), want = b && b.dataset.kind === "paint" ? "paint" : "vector", i0 = layers.indexOf(L);
-    const T = layers.slice(i0 + 1).find((x) => x.kind === want && !isModelLayer(x) && !x.locked);
-    if (T) { setActive(T.id); toast(`Drawing goes on “${T.name}”, above the 3D model.`); }
-    else { addLayer(want === "paint" ? "Paint" : "Sketch", true, i0 + 1, want); toast(`Drawing goes on a new layer “${cur().name}” above the 3D model (a 3D layer holds only the model).`); }
+/* Reference layers (docs/plan-image-layers.md, phase 4): a layer to sketch over (an image, or any layer). Select and box
+   selection skip it and nothing draws on it (it works as a lock), its row shows a pin, and it is dimmed to a remembered
+   opacity (prefs.refOp: 50 % at first; changing a reference's opacity changes it). Making it normal again brings back its
+   own opacity and lock (L.refWas). One undo step each way. A drawing tool chosen while it is active moves to the layer above. */
+function setReference(L, on) {
+  if (!L || !!L.ref === !!on) return;
+  if (on) { setLayerProp(L.id, { ref: true, locked: true, refWas: { opacity: L.opacity, locked: !!L.locked }, opacity: prefs.refOp ?? 0.5 }); clearSel(); pxSel = null; selPanel(); placeGrpUI(); draw(); toast(`“${L.name}” is now a reference: sketch over it on another layer; Select and the drawing tools leave it alone. Its ⋯ menu (or the pin) makes it normal again.`); }
+  else { const w = L.refWas || {}; setLayerProp(L.id, { ref: false, locked: !!w.locked, refWas: undefined, opacity: w.opacity ?? 1 }); }
+}
+function toolPick(t) { // a tool chosen by its button or key: on a 3D layer or a reference, a drawing tool moves you to the layer above (made if needed)
+  const L = cur(), ref = !!(L && L.ref && !LOCK_OK.has(t));
+  if ((isModelLayer(L) && !M3_TOOLS.has(t)) || ref) {
+    const b = [...$("tools").children].find((x) => x.dataset.tool === t), want = b && b.dataset.kind === "paint" ? "paint" : "vector", i0 = layers.indexOf(L), what = ref ? "the reference" : "the 3D model";
+    const T = layers.slice(i0 + 1).find((x) => x.kind === want && !isModelLayer(x) && !x.locked && !isImageLayer(x));
+    if (T) { setActive(T.id); toast(`Drawing goes on “${T.name}”, above ${what}.`); }
+    else { addLayer(want === "paint" ? "Paint" : "Sketch", true, i0 + 1, want); if (L.g) cur().g = L.g; toast(`Drawing goes on a new layer “${cur().name}” above ${what}${ref ? "" : " (a 3D layer holds only the model)"}.`); }
   }
   setTool(t);
 }
@@ -6609,7 +6618,8 @@ function rowMenuOpen(L, x, y) {
   item("Select all", () => selectAllOnLayer(), "⌘A");
   if (!layerMulti && layers.length > 1) item("Select several layers…", () => { layerMulti = true; layerSel = new Set([L.id]); layersPanel(); toast("Tap more layers to add them (tap again to take one out). Then Group, ↑ ↓, Delete or drag — ✕ ends."); });
   hr();
-  item(L.locked ? "🔒 Locked — unlock" : "Lock layer", () => { setLayerProp(L.id, { locked: !L.locked }); if (layerOf(L.id).locked) { clearSel(); pxSel = null; selPanel(); } }, "", !!L.locked);
+  item(L.ref ? "📌 Reference — make normal" : "Use as reference (sketch over it)", () => setReference(L, !L.ref), "", !!L.ref);
+  if (!L.ref) item(L.locked ? "🔒 Locked — unlock" : "Lock layer", () => { setLayerProp(L.id, { locked: !L.locked }); if (layerOf(L.id).locked) { clearSel(); pxSel = null; selPanel(); } }, "", !!L.locked);
   if (L.kind === "paint") item(L.alphaLock ? "α Transparency locked — unlock" : "Lock transparency", () => setLayerProp(L.id, { alphaLock: !L.alphaLock }), "", !!L.alphaLock);
   hr();
   item("Duplicate layer", () => duplicateLayer(L.id));
@@ -6856,7 +6866,7 @@ function duplicateLayer(id = active) {
   const index = layers.findIndex((l) => l.id === id), t0 = performance.now();
   const nid = addLayer(`${S.name} copy`, false, index + 1, S.kind), L = layerOf(nid), clone = (m) => new Map([...(m || new Map())].map(([k, v]) => [k, JSON.parse(JSON.stringify(v))]));
   Object.assign(L, { visible: S.visible, opacity: S.opacity, blend: S.blend, source: S.source, g: S.g, mask: maskCopy(S.mask), styles: clone(S.styles), brushes: clone(S.brushes), shapes: clone(S.shapes), rots: new Map(S.rots || []) });
-  if (S.alphaLock) L.alphaLock = true; if (S.role) L.role = S.role;
+  if (S.alphaLock) L.alphaLock = true; if (S.role) L.role = S.role; if (S.ref) L.opacity = S.refWas ? S.refWas.opacity : 1; /* (a copy of a reference is a normal layer) */
   if (S.kind === "paint") {
     L.xf = S.xf ? S.xf.slice() : null;
     for (const t of S.tiles.values()) tileOf(L.tiles, t.tx, t.ty, true).getContext("2d").drawImage(t, 0, 0);
@@ -7551,7 +7561,8 @@ function layersPanel() {
     name.ondblclick = async () => { const n = await fcPrompt("Layer name", L.name, { ok: "Rename" }); if (n && n.trim()) setLayerProp(L.id, { name: n.trim() }); };
     const grip = document.createElement("span"); grip.className = "grip"; grip.textContent = "⠿"; grip.title = "Drag to reorder";
     row.append(grip, eye, name);
-    if (L.locked || L.alphaLock) { const lk = document.createElement("button"); lk.className = "lockchip"; lk.textContent = L.locked ? "🔒" : "α"; lk.title = L.locked ? "Locked: nothing on it can be changed or selected. Tap to unlock." : "Transparency locked: paint changes colour only where there is paint. Tap to unlock."; lk.onclick = (ev) => { ev.stopPropagation(); setLayerProp(L.id, L.locked ? { locked: false } : { alphaLock: false }); }; row.append(lk); }
+    if (L.ref) { const lk = document.createElement("button"); lk.className = "lockchip refchip"; lk.textContent = "📌"; lk.title = `Reference: shown at ${Math.round(L.opacity * 100)} %, Select and the drawing tools leave it alone. Tap to make it a normal layer.`; lk.onclick = (ev) => { ev.stopPropagation(); setReference(L, false); }; row.append(lk); }
+    else if (L.locked || L.alphaLock) { const lk = document.createElement("button"); lk.className = "lockchip"; lk.textContent = L.locked ? "🔒" : "α"; lk.title = L.locked ? "Locked: nothing on it can be changed or selected. Tap to unlock." : "Transparency locked: paint changes colour only where there is paint. Tap to unlock."; lk.onclick = (ev) => { ev.stopPropagation(); setLayerProp(L.id, L.locked ? { locked: false } : { alphaLock: false }); }; row.append(lk); }
     row.onpointerdown = (e) => { if (e.button > 0 || e.target.closest("button")) return; if (e.pointerType !== "mouse") rowLongPress(e, row, L); if (e.target === grip || e.pointerType === "mouse") layerDragStart(e, L.id, row); };
     row.oncontextmenu = (e) => { e.preventDefault(); rowMenuOpen(L, e.clientX, e.clientY); }; // right-click: the layer's menu
     if (L.kind === "paint" && (L.imgs || []).some((x) => x.model)) row.ondblclick = (e) => { if (e.target.closest("button") || e.target === name) return; try { m3EditLayer(L); } catch {} }; // a 3D layer: double-click opens its Camera (the name still renames)
@@ -7571,7 +7582,7 @@ function layersPanel() {
       row.append(m);
     }
     row.onclick = (e) => { if (layerDragJust || row._lp) { row._lp = false; return; } if (maskEdit && activeGroup) setMaskEdit(false); activeGroup = null; layerPick(L.id, e);
-      if (IL && !layerMulti && !maskEdit && active === L.id && (tool === "select" || PX_FRAME_TOOLS.has(tool))) { clearSel(); pxSel = { layer: L.id, kind: "img", id: IL.id }; imgAnchor = { layer: L.id, id: IL.id }; placeGrpUI(); pxModeUI(); layersPanel(); draw(); } }; /* an image layer: tapping its row selects the image too */
+      if (IL && !layerMulti && !maskEdit && active === L.id && !L.locked && (tool === "select" || PX_FRAME_TOOLS.has(tool))) { clearSel(); pxSel = { layer: L.id, kind: "img", id: IL.id }; imgAnchor = { layer: L.id, id: IL.id }; placeGrpUI(); pxModeUI(); layersPanel(); draw(); } }; /* an image layer: tapping its row selects the image too */
     if (multi && layerSel.has(L.id)) row.classList.add("on", "multi");
     const nSt = L.kind === "vector" ? sceneOf(L.id).strokes.length : 0;
     if (nSt) { const f = document.createElement("button"), open = strokeRowsOpen.has(L.id); f.className = "ico imgfold"; f.textContent = (open ? "▾ " : "▸ ") + nSt; f.title = `${open ? "Hide" : "Show"} this layer's ${nSt > 1 ? nSt + " strokes" : "stroke"}, front first (tap one to select it, drag it up or down to change what's in front)`; f.onclick = (ev) => { ev.stopPropagation(); open ? strokeRowsOpen.delete(L.id) : strokeRowsOpen.add(L.id); layersPanel(); }; row.append(f); }
@@ -7649,12 +7660,12 @@ $("lopacity").oninput = (e) => {
 $("lopacity").onchange = (e) => {
   if (activeGroup && opacityFrom && typeof opacityFrom === "object") { push({ t: "groups", from: opacityFrom, to: groupsSnap(), label: "group opacity" }); opacityFrom = null; layersPanel(); return; }
   const L = cur(); if (opacityFrom === null) return;
-  push({ t: "layerProp", id: L.id, from: { opacity: opacityFrom }, to: { opacity: +e.target.value / 100 } }); opacityFrom = null; layersPanel();
+  push({ t: "layerProp", id: L.id, from: { opacity: opacityFrom }, to: { opacity: +e.target.value / 100 } }); opacityFrom = null; if (L.ref) { prefs.refOp = +e.target.value / 100; savePrefs(); } layersPanel(); /* (a reference's opacity: the next reference starts there too) */
 };
 // Blend modes: the canvas compositing modes, same names as CSS/SVG mix-blend-mode.
 const BLENDS = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
 for (const b of BLENDS) { const o = document.createElement("option"); o.value = b; o.textContent = b; $("lblend").append(o); }
-$("lLock").onchange = (e) => { const L = cur(); if (L) { if (e.target.checked && live) live = null; setLayerProp(L.id, { locked: e.target.checked }); if (e.target.checked) { clearSel(); pxSel = null; selPanel(); } } };
+$("lLock").onchange = (e) => { const L = cur(); if (L && L.ref && !e.target.checked) { setReference(L, false); return; } if (L) { if (e.target.checked && live) live = null; setLayerProp(L.id, { locked: e.target.checked }); if (e.target.checked) { clearSel(); pxSel = null; selPanel(); } } };
 $("lAlpha").onchange = (e) => { const L = cur(); if (L && L.kind === "paint") setLayerProp(L.id, { alphaLock: e.target.checked }); };
 $("lSelAll").onclick = () => selectAllOnLayer();
 $("lres").onchange = (e) => { const L = cur(), s = +e.target.value; if (!L || !s) return; if (L.tiles.size > 200) toast(`Changing ${L.name} to ${pxResName(s)} resolution…`); setTimeout(() => { pxSetRes(L, s); layersPanel(); }, 30); }; // a moment for the note to show: resampling a big layer takes a second or two
@@ -18325,7 +18336,7 @@ function serialize(opt = {}) { // opt.tileRefs: paint tiles as references (autos
     else ({ strokes, fills } = layerFromDump(d, L.brushes, L.shapes, L.rots));
     const tiles = L.kind === "paint" ? [...L.tiles.values()].map((t) => opt.tileRefs ? { tx: t.tx, ty: t.ty, ref: tileRef(L, t) } : { tx: t.tx, ty: t.ty, png: t.toDataURL("image/png") }) : undefined;
     const imgs = L.kind === "paint" && L.imgs && L.imgs.length ? L.imgs.map((x) => ({ id: x.id, name: x.name, w: x.w, h: x.h, m: x.m, q: x.q, lat: x.lat, data: imgData(x), model: x.model || undefined })) : undefined;
-    out.layers.push({ id: L.id, name: L.name, kind: L.kind, g: L.g || undefined, xf: L.xf || undefined, imgs, paintUnder: L.paintUnder ?? undefined, role: L.kind === "paint" && L.role ? L.role : undefined, visible: L.visible, opacity: L.opacity, blend: L.blend || "normal", locked: L.locked || undefined, alphaLock: L.alphaLock || undefined, source: L.source, mask: L.mask, strokes, fills, tiles,
+    out.layers.push({ id: L.id, name: L.name, kind: L.kind, g: L.g || undefined, xf: L.xf || undefined, imgs, paintUnder: L.paintUnder ?? undefined, role: L.kind === "paint" && L.role ? L.role : undefined, ref: L.ref || undefined, refWas: L.ref && L.refWas ? L.refWas : undefined, visible: L.visible, opacity: L.opacity, blend: L.blend || "normal", locked: L.locked || undefined, alphaLock: L.alphaLock || undefined, source: L.source, mask: L.mask, strokes, fills, tiles,
       styles: L.styles && L.styles.size ? [...L.styles] : undefined });
   }
   W.fc_use_layer(active);
@@ -18385,7 +18396,7 @@ function loadDoc(doc, name) {
       brushes: new Map((S.strokes || []).filter((st) => st.brush && BRUSHES[st.brush.kind]).map((st) => [st.id, st.brush])),
       shapes: new Map((S.strokes || []).filter((st) => st.shape && st.shape.t).map((st) => [st.id, st.shape])),
       rots: new Map((S.strokes || []).filter((st) => typeof st.rot === "number" && st.rot).map((st) => [st.id, st.rot])) };
-    if (S.locked) L.locked = true; if (kind === "paint" && S.alphaLock) L.alphaLock = true; if (kind === "paint" && S.role === "image") L.role = "image";
+    if (S.locked) L.locked = true; if (kind === "paint" && S.alphaLock) L.alphaLock = true; if (kind === "paint" && S.role === "image") L.role = "image"; if (S.ref) { L.ref = true; L.locked = true; if (S.refWas && typeof S.refWas === "object") L.refWas = { opacity: +S.refWas.opacity || 1, locked: !!S.refWas.locked }; }
     layers.push(L);
     if (kind === "paint" && Array.isArray(S.imgs)) L.imgs = S.imgs.filter((o) => o && o.data && Array.isArray(o.m)).map((o) => { const img = new Image(); img.onload = () => { docVer++; draw(); }; img.src = o.data; imgUid = Math.max(imgUid, (o.id | 0) + 1); return { id: o.id, name: o.name, w: o.w, h: o.h, m: o.m, q: Array.isArray(o.q) && o.q.length === 4 ? o.q : undefined, lat: o.lat && o.lat.n >= 2 && Array.isArray(o.lat.P) && o.lat.P.length === o.lat.n * o.lat.n ? o.lat : undefined, data: o.data, src: img, alpha: o.model ? true : undefined, model: o.model && typeof o.model.glb === "string" && o.model.cam ? o.model : undefined }; });
     for (const T of S.tiles || []) { // decode asynchronously; redraw as tiles arrive
