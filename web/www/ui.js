@@ -445,11 +445,11 @@
     const hrs = [...popSet.querySelectorAll(".uihr")]; for (const h of hrs) h.remove();
     const dev = el("div", { class: "uiDev", hidden: "" }), bDev = mi("Developer", () => { dev.hidden = !dev.hidden; bDev.classList.toggle("open", !dev.hidden); });
     bDev.classList.add("uiDevBtn");
-    const devBtns = [["perfBtn"], ["dbg"], ["demo", "Open the demo drawing"], ["stress", "Open 2,000 random strokes"]].map(([id, t]) => { const b = $(id); if (b && t) { b.classList.add("uimi"); b.textContent = t; } return b; }).filter(Boolean); /* (looked up before they move: off the page, $ can't find them) */
+    const devBtns = [["perfBtn"], ["dbg"], ["demo", "Open the quick tour"], ["stress", "Open 2,000 random strokes"]].map(([id, t]) => { const b = $(id); if (b && t) { b.classList.add("uimi"); b.textContent = t; } return b; }).filter(Boolean); /* (looked up before they move: off the page, $ can't find them) */
     dev.append(...devBtns);
     const order = ["penOnly", "fastNav", "liteBrush"].map((id) => $(id)); const lefty = [...popSet.querySelectorAll(".uimi")].find((x) => /Left-handed/.test(x.textContent));
     if (lefty) lefty.textContent = "Left-handed layout";
-    popSet.append(...order, lefty, welc, hr(), bDev, dev);
+    popSet.append(...order, lefty, welc); if (DEV_HOST) popSet.append(hr(), bDev, dev); else popSet.append(dev); /* dev: off the page, still there for app.js */
     popSet.classList.add("uiPrefs");
   }
   window.fcHelp = helpShow;

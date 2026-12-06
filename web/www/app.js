@@ -2881,6 +2881,9 @@ const selScope = () => selAllOn() ? [...layers].reverse().filter((L) => shown(L)
 //  (The Pen's settling then smooths the line a little more: 3.2 screen px σ per level.)
 const FREEHAND = new Set(["pen", "paint", "fx", "maskbrush"]), STEADY_PX = 18;
 let drawPid = null, downAt = [0, 0];
+/* Developer tools (speed readout, debug overlay, demo, +2,000) only where the app is being built: this computer, the
+   home Wi-Fi (iPad tests) or any address with ?dev; the published site and the offline file leave them out */
+var DEV_HOST = (() => { const h = location.hostname; return /^(localhost|127\.0\.0\.1|\[::1\]|.*\.local|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(h) || /[?&]dev\b/.test(location.search); })();
 const prefs = (() => { try { return { steady: 0, penOnly: false, penSeen: false, ...JSON.parse(localStorage.getItem("fillcore.prefs.v1") || "{}") }; } catch { return { steady: 0, penOnly: false, penSeen: false }; } })();
 if (prefs.strokeDef !== "clean") { prefs.strokeDef = "clean"; prefs.penSmooth = 100; prefs.steady = 0; prefs.penCV = false; prefs.penFair = 2; prefs.comb = false; prefs.smoothAll = true; try { localStorage.setItem("fillcore.prefs.v1", JSON.stringify(prefs)); } catch {} } /* the default stroke is the "Clean line" recipe: full smoothing, no rubber band, no CV, no comb (once: a recipe picked after this is remembered) */
 if (!prefs.smoothAll) { prefs.smoothAll = true; prefs.steady = 0; } // smoothing became the default for every freehand tool: the rubber band starts off (it was the paint brushes' only steadying)
@@ -3046,7 +3049,7 @@ const speedUI = () => { $("fastNav").classList.toggle("on", prefs.fastNav !== fa
 $("fastNav").onclick = () => { prefs.fastNav = prefs.fastNav === false; savePrefs(); speedUI(); navPic = null; toast(prefs.fastNav ? "Smooth pan & zoom on: moving the view shows the picture as it was, sharp again when you stop." : "Smooth pan & zoom off: the drawing is drawn again every frame while you move the view."); };
 $("liteBrush").onclick = () => { prefs.liteBrush = !prefs.liteBrush; savePrefs(); speedUI(); docVer++; snap = null; snapDirty = true; draw(); toast(prefs.liteBrush ? "Lighter brushes on: markers leave out their faint fringe, streaks and feathering, watercolours their fibre edge (faster redraws; tones, fades and the airbrush unchanged)." : "Lighter brushes off: full detail."); };
 speedUI();
-if (prefs.perf) setPerf(true);
+if (prefs.perf && DEV_HOST) setPerf(true);
 $("penOnly").onclick = () => { setPenOnly(!prefs.penOnly); toast(prefs.penOnly ? "Pencil only: fingers pan, pinch and turn; only the pen draws." : "Fingers draw again (two fingers pan and pinch)."); };
 setSteady(steady); setPenOnly(prefs.penOnly);
 
@@ -5964,7 +5967,7 @@ $("gap").onchange = (e) => {
   for (const L of layers) { on(L.id, () => W.fc_resolve()); refresh(L.id); }
   timing.op = "gap tolerance (rebuild all layers)"; timing.edit = ms; status(); changed();
 };
-debug = prefs.debug === true; $("dbg").classList.toggle("on", debug); // off unless you turned it on (Preferences): it is remembered
+debug = prefs.debug === true && DEV_HOST; $("dbg").classList.toggle("on", debug); // off unless you turned it on (Preferences): it is remembered
 $("dbg").onclick = (e) => { debug = !debug; prefs.debug = debug; savePrefs(); e.currentTarget.classList.toggle("on", debug); draw(); };
 $("undo").onclick = doUndo; $("redo").onclick = doRedo;
 $("clear").onclick = async () => { if (!(await fcConfirm(`Clear “${docName}”? Everything on it is removed, and this can't be undone.`, { ok: "Clear", danger: true }))) return; reset(); addLayer("Layer 1", false); timing.op = "clear"; newDocument(); layersPanel(); draw(); };
