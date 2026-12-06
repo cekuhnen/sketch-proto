@@ -1785,7 +1785,7 @@ function renderLayers(c, R, withLive, list = layers, inGroup = false) {
         i = j; continue;
       }
     }
-    if (!L.visible) continue;
+    if (!L.visible || (R.noRef && L.ref)) continue; /* (exports leave reference layers out) */
     const masked = L.mask && L.mask.enabled;
     const livePaint = withLive && live && live.kind === "paint" && live.layer === L.id ? live : null;
     const blend = L.blend && L.blend !== "normal" ? L.blend : null;
@@ -4340,7 +4340,7 @@ async function exportPDF(dpi) {
     const lim = Math.min(1, 8192 / Math.max(w, h), Math.sqrt(16e6 / (w * h)));
     if (lim < 1) { k *= lim; w = Math.round(a.w * k); h = Math.round(a.h * k); notes.push(`${a.name} at ${Math.round(k * 96)} dpi`); }
     const mk = () => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c.getContext("2d", { willReadFrequently: true }); };
-    const out = mk(), R = { v: { s: k, x: -a.x * k, y: -a.y * k }, r: 1, lc: mk(), mc: mk(), w, h };
+    const out = mk(), R = { v: { s: k, x: -a.x * k, y: -a.y * k }, r: 1, lc: mk(), mc: mk(), w, h, noRef: true };
     out.fillStyle = paperCol || "#ffffff"; out.fillRect(0, 0, w, h); // the paper colour (white by default for print)
     const aRect = [[a.x, a.y, a.x + a.w, a.y + a.h]];
     if (paperTex && !paperTex.over) { out.setTransform(k, 0, 0, k, -a.x * k, -a.y * k); paperTexDraw(out, aRect, k); out.setTransform(1, 0, 0, 1, 0, 0); }
@@ -4421,7 +4421,7 @@ async function exportPDFVector(dpi) {
     if (paperCol) page += `${pdfRGB(paperCol)} rg ${pn(ab.x)} ${pn(ab.y)} ${pn(ab.w)} ${pn(ab.h)} re f\n`; // toned paper
     const box = [ab.x, ab.y, ab.x + ab.w, ab.y + ab.h], hitsBox = (bb) => bb && boxHit(bb, box);
     for (const L of layers) {
-      if (!shown(L)) continue;
+      if (!shown(L) || L.ref) continue; /* (reference layers: not exported) */
       const bm = L.blend && L.blend !== "normal" ? PDF_BM[L.blend] : null, lop = L.opacity * (groupOf(L) ? groupOf(L).opacity : 1); // a group's opacity is folded into each member here
       if (L.kind === "paint" || (L.mask && L.mask.enabled) || layerSmears(L)) { // the whole layer as an image (opacity, mask and transform already applied; smudges smear its marks)
         const r = raster(...box), all = layers;
@@ -18642,7 +18642,7 @@ const PAPER = "#fbfaf7", EXPORT_PAD = 12, MAX_PX = 8192;
 
 // World-space bounds of what is visible: strokes (with half their width) and active fills,
 // limited by masks that start hidden (only what they reveal can show).
-function exportBounds(range) {
+function exportBounds(range, noRef = false) { // noRef: exports (reference layers are left out of them)
   if (range && range.startsWith("ab:")) { const a = artboards[+range.slice(3)]; return a ? { x0: a.x, y0: a.y, x1: a.x + a.w, y1: a.y + a.h } : null; }
   if (range === "view") {
     const [x0, y0, x1, y1] = viewBox();
@@ -18652,7 +18652,7 @@ function exportBounds(range) {
   const add = (b, x, y, r = 0) => { b.x0 = Math.min(b.x0, x - r); b.y0 = Math.min(b.y0, y - r); b.x1 = Math.max(b.x1, x + r); b.y1 = Math.max(b.y1, y + r); };
   const all = box();
   for (const L of layers) {
-    if (!shown(L)) continue;
+    if (!shown(L) || (noRef && L.ref)) continue;
     const sc = sceneOf(L.id), c = box();
     for (const st of sc.strokes) for (let k = 0; k < st.pts.length; k += 2) add(c, st.pts[k], st.pts[k + 1], st.width / 2);
     if (L.kind === "paint") for (const im of imgsOf(L)) { const w = imgWorldBox(im); add(c, w[0], w[1]); add(c, w[2], w[3]); }
@@ -18680,14 +18680,14 @@ function exportBounds(range) {
 function exportName() { return docName === "untitled" ? "drawing" : docName; }
 
 function exportPNG(scale, transparent, range) {
-  const b = exportBounds(range);
+  const b = exportBounds(range, true);
   if (!b) { toast("Nothing visible to export."); return; }
   let k = scale;
   const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
   if (Math.max(bw, bh) * k > MAX_PX) k = MAX_PX / Math.max(bw, bh);
   const w = Math.max(1, Math.round(bw * k)), h = Math.max(1, Math.round(bh * k));
   const mk = () => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c.getContext("2d"); };
-  const out = mk(), R = { v: { s: k, x: -b.x0 * k, y: -b.y0 * k }, r: 1, lc: mk(), mc: mk(), w, h };
+  const out = mk(), R = { v: { s: k, x: -b.x0 * k, y: -b.y0 * k }, r: 1, lc: mk(), mc: mk(), w, h, noRef: true };
   if (!transparent) { out.fillStyle = paperCol || PAPER; out.fillRect(0, 0, w, h); }
   const t = performance.now(), pRect = [[b.x0, b.y0, b.x1, b.y1]];
   if (!transparent && paperTex && !paperTex.over) { out.setTransform(k, 0, 0, k, -b.x0 * k, -b.y0 * k); paperTexDraw(out, pRect, k); out.setTransform(1, 0, 0, 1, 0, 0); }
@@ -18779,13 +18779,13 @@ const TEX_SVG = {
 const GRAIN_SVG = '<filter id="fc-grain" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="1.4" numOctaves="2" seed="7" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 2.4 -0.7" result="g"/><feComposite in="SourceGraphic" in2="g" operator="in"/></filter>';
 function exportSVG(transparent, range) {
   svgNotIn = new WeakMap(); svgInIds = new WeakMap();
-  const b = exportBounds(range);
+  const b = exportBounds(range, true);
   if (!b) { toast("Nothing visible to export."); return; }
   const w = b.x1 - b.x0, h = b.y1 - b.y0, defs = [], body = [], texDefs = new Set();
   let filters = 0, openG = 0;
   const closeG = () => { if (openG) { body.push("</g>"); openG = 0; } };
   for (const L of layers) {
-    if (!shown(L)) continue;
+    if (!shown(L) || L.ref) continue; /* (reference layers: not exported) */
     if ((L.g || 0) !== openG) { closeG(); const G = groupOf(L); if (G) { body.push(`<g id="${xmlEsc("group_" + G.name.replace(/\s+/g, "_"))}" inkscape:groupmode="layer" inkscape:label="${xmlEsc(G.name)}"${G.opacity < 1 ? ` opacity="${n2(G.opacity)}"` : ""}${G.mask && G.mask.enabled ? svgMask(G.mask, "g" + G.id) : ""}>`); openG = L.g; } } // a group's mask: on its <g>, cutting all its layers
     const maskAttr = L.mask && L.mask.enabled ? svgMask(L.mask, L.id) : "";
     function svgMask(M, key) { // a layer's or group's mask as an SVG luminance mask (white = visible; inverted masks swap every colour) → the mask attribute
