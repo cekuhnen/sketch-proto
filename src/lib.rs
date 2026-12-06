@@ -1,10 +1,10 @@
-//! fillcore — spike of the live region fill engine described in `../FILL_ENGINE.md`.
+//! fillcore — spike of the live region fill engine described in `docs/FILL_ENGINE.md`.
 //!
 //! Pipeline: strokes → flatten → snap to fixed-point grid → planarize (iterated
 //! split + near-vertex snapping, a simplified snap rounding) → half-edge structure
 //! → faces with holes → gap edges → fill resolution (Mode S: seed + side hints).
 //!
-//! Provenance (FILL_ENGINE.md §10): textbook DCEL / point location, exact integer
+//! Sources (docs/FILL_ENGINE.md §10): textbook DCEL / point location, exact integer
 //! orientation predicates, snap-rounding idea (Hobby 1999 / Guibas–Marimont 1995),
 //! gap lines re-derived on every rebuild. One arrangement per document, updated on
 //! stroke edits (a tap only looks up a face); a fill is stored as a seed plus side
