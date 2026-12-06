@@ -1,4 +1,4 @@
-// fillcore's service worker: the app works offline once it has been opened online.
+// Sketch Proto's service worker: the app works offline once it has been opened online.
 // The app's own files: network first (online you always get the newest), the copy kept here when offline.
 // It asks no outside server: the fonts are the app's own (fonts/).
 // CACHE is replaced by web/release.py with a version taken from the files, so an update replaces the old copy.
