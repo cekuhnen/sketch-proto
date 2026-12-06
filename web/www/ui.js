@@ -297,6 +297,7 @@
   const bLay = el("button", { id: "uiLayMore", title: "Layer settings: opacity, blend, order, group, fill regions, mask" }, "⋯"); $("lhead").querySelector("span").appendChild(bLay);
   bLay.onclick = (e) => { e.stopPropagation(); openPop(popLayer, bLay); };
   $("maskEditBtn").addEventListener("click", () => setTimeout(() => { if (open === popLayer) closePop(); }, 0)); // editing the mask: its controls move under the layer list, the popover goes
+  $("placeIn").addEventListener("click", () => setTimeout(() => { if (open === popMore) closePop(); }, 0)); // Place inside: the next tap goes to the canvas, not to closing the popover
   // layers on / off
   if (pref("nolayers")) $("side").classList.add("nolayers");
   bLayers.onclick = () => { const s = $("side"); s.classList.toggle("nolayers"); pref("nolayers", s.classList.contains("nolayers") ? "1" : ""); sync(); };
