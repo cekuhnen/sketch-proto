@@ -548,7 +548,7 @@ body.uiLefty .side { right: auto; left: calc(12px + var(--sal)); }
 
 /* an image layer's images, as rows under it (Layers panel) */
 #layers .lrow.imgrow { padding-left: 26px; min-height: 30px; font-size: 12px; }
-#layers .lrow.imgrow .imgthumb { width: 28px; height: 20px; border-radius: 3px; background: repeating-conic-gradient(#e6e6e6 0 25%, #fff 0 50%) 0 0 / 8px 8px; flex: none; }
+#layers .lrow > .imgthumb, #layers .lrow.imgrow .imgthumb { width: 28px; height: 20px; border-radius: 3px; background: repeating-conic-gradient(#e6e6e6 0 25%, #fff 0 50%) 0 0 / 8px 8px; flex: none; }
 #layers .lrow.imgrow .lname { opacity: .85; }
 #layers .lrow.imgrow.dragging { opacity: .5; }
 #layers .lrow.imgrow.dropAbove { box-shadow: inset 0 2px 0 #2f6fde; }

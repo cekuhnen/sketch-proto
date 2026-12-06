@@ -4723,15 +4723,14 @@ async function importImage(file, n = 0) {
   const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high"; g.drawImage(im0, 0, 0, w, h);
   let alpha = !/jpe?g/i.test(file.type || ""); if (alpha) { const d = g.getImageData(0, 0, w, h).data; alpha = false; for (let i = 3; i < d.length; i += 16) if (d[i] < 250) { alpha = true; break; } }
   const name = (file.name || "Image").replace(/\.[^.]+$/, "");
-  let L = cur(); if (!L || L.kind !== "paint") { const i = layers.findIndex((l) => l.id === active); addLayer(name, true, i + 1, "paint"); L = cur(); }
   // fit into 70 % of the view, centred (never enlarged past 1 image px per screen px); several at once fan out a little
   const r = cv.getBoundingClientRect(), [cx, cy] = toWorld(r.left + r.width / 2 + 28 * n, r.top + r.height / 2 + 28 * n);
   const s0 = Math.min(r.width * 0.7 / view.s / w, r.height * 0.7 / view.s / h, 1 / view.s);
   const im = { id: imgUid++, name, w, h, src: c, alpha, m: [s0, 0, 0, s0, cx - s0 * w / 2, cy - s0 * h / 2] };
-  const from = imgCopy(L); imgsOf(L).push(im); push({ t: "imgs", layer: L.id, label: "add image", from, to: imgCopy(L) });
+  const L = addImageLayer(im, name); /* its own layer, above the active one */
   docVer++; setTool("select"); pxSel = { layer: L.id, kind: "img", id: im.id }; placeGrpUI(); layersPanel(); draw(); changed();
   timing.op = `import image ${w}×${h} px${k < 1 ? ` (reduced from ${im0.naturalWidth}×${im0.naturalHeight})` : ""}`; status();
-  toast(`Image added to “${L.name}” (${imgsOf(L).length} there). Tap an image to select it: drag to move, corners scale (Shift: free), the round handle rotates.`);
+  toast(`Image added as its own layer “${L.name}”. Drag to move it, corners scale (Shift: free), the round handle rotates; the layer's mask trims it.`);
 }
 // The layer's content box in its own space (from the tiles' pixels), cached until the next change.
 /* While a pixel tool is on a paint layer, show the image being worked on: a faint frame around the layer's paint (its pixels'
@@ -4801,7 +4800,7 @@ function surfTarget(L) { // the picked image's surface for the paint tools, null
   return P;
 }
 function withSurf(e, fn) { // a paint tool on a picked image: for this press the image's surface is the layer the tools see
-  const L = cur(); if (!(L && L.kind === "paint" && !maskEdit && PX_FRAME_TOOLS.has(tool) && L.edImg != null && e.button === 0 && !(tool === "clone" && (e.altKey || cloneArm || !cloneSrc)))) return fn();
+  const L = imgLayerEd(cur()); if (!(L && L.kind === "paint" && !maskEdit && PX_FRAME_TOOLS.has(tool) && L.edImg != null && e.button === 0 && !(tool === "clone" && (e.altKey || cloneArm || !cloneSrc)))) return fn();
   if (pointers.size >= 1 || spaceDown) return fn(); /* (a second finger: pan / pinch) */
   if (L.locked || !shown(L)) return fn();
   const P = surfTarget(L); if (P === false) return; if (!P) return fn();
@@ -4831,7 +4830,7 @@ function drawImgsLive(t, L, A, R, withLive, ex) { // the layer's images; the one
 }
 function drawPxFrame(px) {
   try { const on = !!(cur() && cur().kind === "paint" && !maskEdit && RLOCK_TOOLS.has(tool) && cur().source && layerOf(cur().source) && layerOf(cur().source).kind === "vector"), el = $("bRegLbl"); if (el && el.hidden === on) el.hidden = !on; } catch {} /* (the inside-lines switch: only where it applies; try: start-up draws before RLOCK_TOOLS is set) */
-  const L = cur(); if (!L || L.kind !== "paint" || maskEdit || !PX_FRAME_TOOLS.has(tool)) return;
+  const L = imgLayerEd(cur()); if (!L || L.kind !== "paint" || maskEdit || !PX_FRAME_TOOLS.has(tool)) return;
   { const ti = L.edImg != null && imgsOf(L).find((x) => x.id === L.edImg); if (ti) { if (live && surfLive(L)) return; const Q = imgQuad(ti); ctx.save(); ctx.lineWidth = 1.5 * px; ctx.setLineDash([6 * px, 4 * px]); ctx.strokeStyle = "rgba(230,126,34,.85)"; ctx.beginPath(); Q.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.stroke(); ctx.restore(); return; } } /* painting on an image: its outline */
   const b = layerBox(L); ctx.save(); ctx.lineWidth = px; ctx.setLineDash([6 * px, 4 * px]);
   if (b) {
@@ -5013,7 +5012,7 @@ function pxSelDown(e, wx, wy) {
   if (pxWarpDown(wx, wy, e)) return;
   if (area && pxMode === "box" && areaAt(wx, wy) > 0.5) { // inside the Area (and not on the selection's handles): lift that paint and drag it
     const T0 = pxTarget(), onHandle = T0 && handlesFor(T0).H.some((h) => Math.hypot(h[0] - wx, h[1] - wy) < 9 / view.s);
-    if (!onHandle && areaLift(L)) { const T = pxTarget(); live = { kind: "imgxf", layer: L.id, img: T.im.id, mi0: T.im.m.slice(), q0: null, lat0: null, mode: "move", hi: -1, start: [wx, wy], m0: T.m.slice(), P: handlesFor(T), from: { imgs: imgCopy(L) } }; draw(); return; }
+    if (!onHandle && areaLift(L)) { const T = pxTarget(); live = { kind: "imgxf", layer: T.L.id, img: T.im.id, mi0: T.im.m.slice(), q0: null, lat0: null, mode: "move", hi: -1, start: [wx, wy], m0: T.m.slice(), P: handlesFor(T), from: { imgs: imgCopy(T.L) } }; draw(); return; } /* (the lifted paint is on its own new layer, now active) */
   }
   const start = (T) => { // a handle, or inside the box: transform it
     const P = handlesFor(T), tol = 9 / view.s; let hi = -1, bd = tol;
@@ -5201,6 +5200,20 @@ function toolUI(t) {
 var ON_IMAGES = new Set(["ruler", "protractor", "dimension", "text"]);
 var M3_TOOLS = new Set(["select", "camera", "move", "rotate", "scale"]); /* (var: syncToolbar may run at start-up before this line) */
 function isModelLayer(L) { if (!L || L.kind !== "paint") return false; const A = L.imgs || []; return A.length > 0 && A.every((x) => x.model) && (!L.tiles || !L.tiles.size || !layerBox(L)); }
+/* Image layers (docs/plan-image-layers.md, phase 1): an imported, pasted, dropped or lifted picture gets a layer of its own,
+   so its own layer mask trims it and the layer list is its stacking order. Internally a paint layer marked L.role = "image"
+   that holds the one picture (all the image code works on it unchanged). It counts as an image layer while it holds just
+   that, one picture and no paint; merged into or given paint some other way, it is an ordinary paint layer again, which
+   keeps working. The paint tools paint on its picture (L.edImg: the image surface). */
+function isImageLayer(L) { if (!L || L.kind !== "paint" || L.role !== "image") return false; const A = L.imgs || []; return A.length === 1 && !A[0].model && !(L.tiles && L.tiles.size && layerBox(L)); }
+function imgLayerEd(L) { if (isImageLayer(L) && L.edImg !== L.imgs[0].id) L.edImg = L.imgs[0].id; return L; } /* (its picture is what the paint tools paint on) */
+function addImageLayer(im, name, above = cur(), label = "add image", pre = [], post = []) { // a new image layer holding im just above `above` (in its group), made active; one undo step (pre / post: more commands in it) → the layer
+  const i = above ? layers.indexOf(above) : layers.length - 1, g = above && above.g;
+  const id = addLayer(name || im.name || "Image", false, i + 1, "paint"), L = layerOf(id);
+  L.role = "image"; L.imgs = [im]; L.edImg = im.id; if (g) L.g = g;
+  push({ t: "multi", layer: id, label, cmds: [...pre, { t: "layerAdd", id, index: i + 1, snap: L }, ...post] });
+  return L;
+}
 function toolPick(t) { // a tool chosen by its button or key: on a 3D layer, a drawing tool moves you to the layer above (made if needed)
   const L = cur();
   if (isModelLayer(L) && !M3_TOOLS.has(t)) {
@@ -6044,7 +6057,8 @@ function selPanel() {
   }
 }
 function deleteSelection() {
-  if (tool === "select" && !maskEdit && cur() && cur().kind === "paint" && !annSel.size && !imgSel.size) { const L = cur(); /* (dimensions / texts or a box selection: deleted below) */ if (pxSel && pxSel.kind === "img" && pxSel.layer === L.id) { const from = imgCopy(L); L.imgs = imgsOf(L).filter((x) => x.id !== pxSel.id); push({ t: "imgs", layer: L.id, label: "delete image", from, to: imgCopy(L) }); pxSel = null; docVer++; timing.op = "delete image"; changed(); draw(); }
+  if (tool === "select" && !maskEdit && cur() && cur().kind === "paint" && !annSel.size && !imgSel.size) { const L = cur(); /* (dimensions / texts or a box selection: deleted below) */ if (pxSel && pxSel.kind === "img" && pxSel.layer === L.id && isImageLayer(L) && layers.length > 1) { const cmd = { t: "layerDel", id: L.id, index: layers.indexOf(L), snap: L }; pxSel = null; apply(cmd, +1); push(cmd); timing.op = "delete image layer"; changed(); draw(); } /* (an image layer's picture: the layer goes with it) */
+    else if (pxSel && pxSel.kind === "img" && pxSel.layer === L.id) { const from = imgCopy(L); L.imgs = imgsOf(L).filter((x) => x.id !== pxSel.id); push({ t: "imgs", layer: L.id, label: "delete image", from, to: imgCopy(L) }); pxSel = null; docVer++; timing.op = "delete image"; changed(); draw(); }
     else if (pxSel && pxSel.kind === "paint" && pxSel.layer === L.id && L.tiles.size) { const before = new Map(); for (const tl of [...L.tiles.values()]) { snapTile(L, before, tl.tx, tl.ty); tl.getContext("2d").clearRect(0, 0, TILE, TILE); } push({ t: "paint", layer: L.id, label: "delete paint", before, after: afterOf(L, before) }); pxSel = null; L._box = null; docVer++; timing.op = "delete paint"; changed(); placeGrpUI(); draw(); } // the layer's own paint: cleared (one undo step)
     return; }
   const groups = selGroups().filter((g) => g.strokes.size || g.fills.size); if (!groups.length && !annSel.size && !imgSel.size) return;
@@ -6842,7 +6856,7 @@ function duplicateLayer(id = active) {
   const index = layers.findIndex((l) => l.id === id), t0 = performance.now();
   const nid = addLayer(`${S.name} copy`, false, index + 1, S.kind), L = layerOf(nid), clone = (m) => new Map([...(m || new Map())].map(([k, v]) => [k, JSON.parse(JSON.stringify(v))]));
   Object.assign(L, { visible: S.visible, opacity: S.opacity, blend: S.blend, source: S.source, g: S.g, mask: maskCopy(S.mask), styles: clone(S.styles), brushes: clone(S.brushes), shapes: clone(S.shapes), rots: new Map(S.rots || []) });
-  if (S.alphaLock) L.alphaLock = true;
+  if (S.alphaLock) L.alphaLock = true; if (S.role) L.role = S.role;
   if (S.kind === "paint") {
     L.xf = S.xf ? S.xf.slice() : null;
     for (const t of S.tiles.values()) tileOf(L.tiles, t.tx, t.ty, true).getContext("2d").drawImage(t, 0, 0);
@@ -7542,7 +7556,10 @@ function layersPanel() {
     row.oncontextmenu = (e) => { e.preventDefault(); rowMenuOpen(L, e.clientX, e.clientY); }; // right-click: the layer's menu
     if (L.kind === "paint" && (L.imgs || []).some((x) => x.model)) row.ondblclick = (e) => { if (e.target.closest("button") || e.target === name) return; try { m3EditLayer(L); } catch {} }; // a 3D layer: double-click opens its Camera (the name still renames)
     { const mb = document.createElement("button"); mb.className = "ico rowmore"; mb.textContent = "⋯"; mb.title = "This layer: select all, lock, lock transparency, rename… (also: right-click or long-press the row)"; mb.onclick = (ev) => { ev.stopPropagation(); const r = mb.getBoundingClientRect(); rowMenuOpen(L, r.left, r.bottom + 4); }; row._more = mb; }
-    if (L.kind === "paint") { const k = document.createElement("span"), s = pxResOf(L), full = Math.abs(s - 1) < 1e-3, n3 = imgsOf(L).filter((x) => x.model).length; k.className = "kchip"; k.textContent = full ? "px" : "px " + pxResName(s); k.title = `Paint (pixel) layer · ${fmtPx(RES / s)} px per unit${full ? "" : ` (${pxResName(s)} resolution)`}`;
+    const IL = isImageLayer(imgLayerEd(L)) ? L.imgs[0] : null;
+    if (IL) { const th = document.createElement("canvas"); th.width = 56; th.height = 40; th.className = "imgthumb"; try { const g = th.getContext("2d"), k = Math.min(56 / IL.w, 40 / IL.h); g.drawImage(IL.src, (56 - IL.w * k) / 2, (40 - IL.h * k) / 2, IL.w * k, IL.h * k); } catch {} name.before(th); pxTgtMark(row, name, L, IL); } /* an image layer: its picture */
+    if (IL) { const k = document.createElement("span"); k.className = "kchip imgchip"; k.textContent = "img"; k.title = `Image layer: ${IL.w}×${IL.h} px · tap to select the image · its mask trims it · the paint tools paint on the picture`; row.append(k); }
+    else if (L.kind === "paint") { const k = document.createElement("span"), s = pxResOf(L), full = Math.abs(s - 1) < 1e-3, n3 = imgsOf(L).filter((x) => x.model).length; k.className = "kchip"; k.textContent = full ? "px" : "px " + pxResName(s); k.title = `Paint (pixel) layer · ${fmtPx(RES / s)} px per unit${full ? "" : ` (${pxResName(s)} resolution)`}`;
       if (n3) { k.textContent = "3D"; k.classList.add("m3chip"); k.title = `${n3 > 1 ? n3 + " 3D models" : "3D model"}: still a model — tap to change its view with the Camera (the layer menu ⋯ can turn it into a plain image). ` + k.title; k.onclick = (ev) => { ev.stopPropagation(); m3EditLayer(L); }; }
       row.append(k); }
     if (L.mask) {
@@ -7553,11 +7570,12 @@ function layersPanel() {
       m.onclick = (ev) => { ev.stopPropagation(); const on = maskEdit && active === L.id && !activeGroup; if (maskEdit && activeGroup) setMaskEdit(false); activeGroup = null; setActive(L.id); setMaskEdit(!on); };
       row.append(m);
     }
-    row.onclick = (e) => { if (layerDragJust || row._lp) { row._lp = false; return; } if (maskEdit && activeGroup) setMaskEdit(false); activeGroup = null; layerPick(L.id, e); };
+    row.onclick = (e) => { if (layerDragJust || row._lp) { row._lp = false; return; } if (maskEdit && activeGroup) setMaskEdit(false); activeGroup = null; layerPick(L.id, e);
+      if (IL && !layerMulti && !maskEdit && active === L.id && (tool === "select" || PX_FRAME_TOOLS.has(tool))) { clearSel(); pxSel = { layer: L.id, kind: "img", id: IL.id }; imgAnchor = { layer: L.id, id: IL.id }; placeGrpUI(); pxModeUI(); layersPanel(); draw(); } }; /* an image layer: tapping its row selects the image too */
     if (multi && layerSel.has(L.id)) row.classList.add("on", "multi");
     const nSt = L.kind === "vector" ? sceneOf(L.id).strokes.length : 0;
     if (nSt) { const f = document.createElement("button"), open = strokeRowsOpen.has(L.id); f.className = "ico imgfold"; f.textContent = (open ? "▾ " : "▸ ") + nSt; f.title = `${open ? "Hide" : "Show"} this layer's ${nSt > 1 ? nSt + " strokes" : "stroke"}, front first (tap one to select it, drag it up or down to change what's in front)`; f.onclick = (ev) => { ev.stopPropagation(); open ? strokeRowsOpen.delete(L.id) : strokeRowsOpen.add(L.id); layersPanel(); }; row.append(f); }
-    const nIm = L.kind === "paint" ? imgsOf(L).length : 0;
+    const nIm = L.kind === "paint" && !IL ? imgsOf(L).length : 0; /* (an image layer: no sub-rows) */
     if (nIm) { const f = document.createElement("button"), shut = imgRowsShut.has(L.id), hasP = !!layerBox(L), nEl = nIm + (hasP ? 1 : 0); f.className = "ico imgfold"; f.textContent = (shut ? "▸ " : "▾ ") + nEl; f.title = `${shut ? "Show" : "Hide"} this layer's ${nIm > 1 ? nIm + " images" : "image"}${hasP ? " and its paint" : ""} (drag them to change which is in front)`; f.onclick = (ev) => { ev.stopPropagation(); shut ? imgRowsShut.delete(L.id) : imgRowsShut.add(L.id); layersPanel(); }; row.append(f); }
     row.dataset.id = L.id; if (row._more) row.append(row._more); // ⋯ last
     list.append(row);
@@ -8841,11 +8859,11 @@ function areaLift(L = cur(), mode = "lift") { /* mode: "lift" (default) | "copy"
   const before = new Map(); // cut it out of the paint
   for (const [tx, ty] of tileRange((x0 + cx0) / RES, (y0 + cy0) / RES, (x0 + cx1 + 1) / RES, (y0 + cy1 + 1) / RES)) { const t = L.tiles.get(tkey(tx, ty)); if (!t) continue; snapTile(L, before, tx, ty); const tg = t.getContext("2d"); tg.globalCompositeOperation = "destination-out"; tg.drawImage(areaTile(L, tx, ty), 0, 0); tg.globalCompositeOperation = "source-over"; }
   const m = mulM(L.xf || [1, 0, 0, 1, 0, 0], [1 / RES, 0, 0, 1 / RES, (x0 + cx0) / RES, (y0 + cy0) / RES]); // object px → canvas
-  const im = { id: imgUid++, name: "Lifted paint", w: W, h: H, src: out, alpha: true, m }, from = imgCopy(L); imgsOf(L).push(im);
   if (mode === "cut") { push({ t: "paint", layer: L.id, before, after: afterOf(L, before), label: "cut paint" }); docVer++; timing.op = `cut paint ${W}×${H} px`; changed(); draw(); return { out, m }; }
+  const im = { id: imgUid++, name: "Lifted paint", w: W, h: H, src: out, alpha: true, m };
   const fromArea = area; area = null; areaVer++;
-  push({ t: "multi", layer: L.id, cmds: [{ t: "paint", layer: L.id, before, after: afterOf(L, before) }, { t: "imgs", layer: L.id, label: "lift paint", from, to: imgCopy(L) }, { t: "area", from: fromArea, to: null, label: "lift paint" }] });
-  docVer++; pxSel = { layer: L.id, kind: "img", id: im.id }; pxMode = "box"; timing.op = `lift paint ${W}×${H} px`; changed(); areaUI(); placeGrpUI(); draw();
+  const N = addImageLayer(im, "Lifted paint", L, "lift paint", [{ t: "paint", layer: L.id, before, after: afterOf(L, before) }], [{ t: "area", from: fromArea, to: null, label: "lift paint" }]); /* its own layer, just above */
+  docVer++; pxSel = { layer: N.id, kind: "img", id: im.id }; pxMode = "box"; timing.op = `lift paint ${W}×${H} px`; changed(); areaUI(); placeGrpUI(); draw();
   return im;
 }
 
@@ -18307,7 +18325,7 @@ function serialize(opt = {}) { // opt.tileRefs: paint tiles as references (autos
     else ({ strokes, fills } = layerFromDump(d, L.brushes, L.shapes, L.rots));
     const tiles = L.kind === "paint" ? [...L.tiles.values()].map((t) => opt.tileRefs ? { tx: t.tx, ty: t.ty, ref: tileRef(L, t) } : { tx: t.tx, ty: t.ty, png: t.toDataURL("image/png") }) : undefined;
     const imgs = L.kind === "paint" && L.imgs && L.imgs.length ? L.imgs.map((x) => ({ id: x.id, name: x.name, w: x.w, h: x.h, m: x.m, q: x.q, lat: x.lat, data: imgData(x), model: x.model || undefined })) : undefined;
-    out.layers.push({ id: L.id, name: L.name, kind: L.kind, g: L.g || undefined, xf: L.xf || undefined, imgs, paintUnder: L.paintUnder ?? undefined, visible: L.visible, opacity: L.opacity, blend: L.blend || "normal", locked: L.locked || undefined, alphaLock: L.alphaLock || undefined, source: L.source, mask: L.mask, strokes, fills, tiles,
+    out.layers.push({ id: L.id, name: L.name, kind: L.kind, g: L.g || undefined, xf: L.xf || undefined, imgs, paintUnder: L.paintUnder ?? undefined, role: L.kind === "paint" && L.role ? L.role : undefined, visible: L.visible, opacity: L.opacity, blend: L.blend || "normal", locked: L.locked || undefined, alphaLock: L.alphaLock || undefined, source: L.source, mask: L.mask, strokes, fills, tiles,
       styles: L.styles && L.styles.size ? [...L.styles] : undefined });
   }
   W.fc_use_layer(active);
@@ -18367,7 +18385,7 @@ function loadDoc(doc, name) {
       brushes: new Map((S.strokes || []).filter((st) => st.brush && BRUSHES[st.brush.kind]).map((st) => [st.id, st.brush])),
       shapes: new Map((S.strokes || []).filter((st) => st.shape && st.shape.t).map((st) => [st.id, st.shape])),
       rots: new Map((S.strokes || []).filter((st) => typeof st.rot === "number" && st.rot).map((st) => [st.id, st.rot])) };
-    if (S.locked) L.locked = true; if (kind === "paint" && S.alphaLock) L.alphaLock = true;
+    if (S.locked) L.locked = true; if (kind === "paint" && S.alphaLock) L.alphaLock = true; if (kind === "paint" && S.role === "image") L.role = "image";
     layers.push(L);
     if (kind === "paint" && Array.isArray(S.imgs)) L.imgs = S.imgs.filter((o) => o && o.data && Array.isArray(o.m)).map((o) => { const img = new Image(); img.onload = () => { docVer++; draw(); }; img.src = o.data; imgUid = Math.max(imgUid, (o.id | 0) + 1); return { id: o.id, name: o.name, w: o.w, h: o.h, m: o.m, q: Array.isArray(o.q) && o.q.length === 4 ? o.q : undefined, lat: o.lat && o.lat.n >= 2 && Array.isArray(o.lat.P) && o.lat.P.length === o.lat.n * o.lat.n ? o.lat : undefined, data: o.data, src: img, alpha: o.model ? true : undefined, model: o.model && typeof o.model.glb === "string" && o.model.cam ? o.model : undefined }; });
     for (const T of S.tiles || []) { // decode asynchronously; redraw as tiles arrive
@@ -19373,13 +19391,11 @@ function pxClipCopy(cut) {
 }
 function pxClipPaste(where) { /* where: "pointer" | "place" | "center" */
   if (!pxClip) return false;
-  let L = cur(); if (!L || L.kind !== "paint") { const i = layers.findIndex((l) => l.id === active); addLayer("Pasted paint", true, i + 1, "paint"); L = cur(); }
   const c = Object.assign(document.createElement("canvas"), { width: pxClip.cv.width, height: pxClip.cv.height }); c.getContext("2d").drawImage(pxClip.cv, 0, 0);
   let m = pxClip.m.slice(); const W = c.width, H = c.height;
-  if (L.xf) { /* the clip's matrix is already in canvas units */ }
   if (where !== "place") { const [sx, sy] = where === "pointer" && ptrOverCanvas ? lastPtr : viewMid(), [wx, wy] = toWorld(sx, sy); m[4] = wx - (m[0] * W + m[2] * H) / 2; m[5] = wy - (m[1] * W + m[3] * H) / 2; }
-  const im = { id: imgUid++, name: "Pasted paint", w: W, h: H, src: c, alpha: true, m }, from = imgCopy(L); imgsOf(L).push(im);
-  push({ t: "imgs", layer: L.id, label: "paste paint", from, to: imgCopy(L) });
+  const im = { id: imgUid++, name: "Pasted paint", w: W, h: H, src: c, alpha: true, m }; /* (the clip's matrix is in canvas units) */
+  const L = addImageLayer(im, "Pasted paint", cur(), "paste paint"); /* its own layer, above the active one */
   docVer++; setTool("select"); pxSel = { layer: L.id, kind: "img", id: im.id }; placeGrpUI(); layersPanel(); draw(); changed(); timing.op = `paste paint ${W}×${H} px`;
   return true;
 }
