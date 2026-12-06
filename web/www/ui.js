@@ -1,4 +1,4 @@
-// ── fillcore layout: canvas first (see ui.css) ──
+// ── Sketch Proto layout: canvas first (see ui.css) ──
 // Runs after app.js. It builds the floating bars and moves the existing controls into them; every
 // control keeps its id and handlers, so app.js goes on showing, hiding and reading them as before.
 (() => {
@@ -122,7 +122,7 @@
     try {
       if (fsEl()) { await (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen()); return; }
       const de = document.documentElement; await (de.requestFullscreen ? de.requestFullscreen({ navigationUI: "hide" }) : de.webkitRequestFullscreen());
-    } catch (e) { console.warn("full screen:", e); try { toast("This browser won't show fillcore full screen here."); } catch {} }
+    } catch (e) { console.warn("full screen:", e); try { toast("This browser won't show Sketch Proto full screen here."); } catch {} }
   }
   const iPadOS = /iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const fullUI = () => {
@@ -416,12 +416,12 @@
   const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
   function helpShow(page) {
     if (page === "keys") HC.innerHTML = `<div class="uiHelpHead"><h3>Keyboard shortcuts</h3><a class="uiHelpLink" href="${assetURL("guide.html")}" target="_blank" rel="noopener">User guide ↗</a><button class="uib uiHelpX" title="Close (Esc)">×</button></div><div class="uiHelpKeys">${KEYS.map(([h, rows]) => `<section><h5>${esc(h)}</h5>${rows.map(([k, d]) => `<div class="kr"><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join("")}</section>`).join("")}</div>`;
-    else HC.innerHTML = `<div class="uiHelpHead"><h3>fillcore</h3><button class="uib uiHelpX" title="Close (Esc)">×</button></div>
+    else HC.innerHTML = `<div class="uiHelpHead"><h3>Sketch Proto</h3><button class="uib uiHelpX" title="Close (Esc)">×</button></div>
       <p class="lead">Sketch, draft and refine vector drawings, with pressure, real pen sizes and precise curves.</p>
       <div class="uiHelpCats"><div><b style="color:var(--draw)">Draw</b><span>Pen, Curve, Line, Shape, Fill</span></div><div><b style="color:var(--draft)">Draft</b><span>Trim, Fillet, Offset, Length, Blend…</span></div><div><b style="color:var(--edit)">Edit</b><span>Move, Scale, Edit points, Deform…</span></div></div>
-      <ul><li>Pick a tool on the left. Its settings are in the bar at the top; <b>⋯</b> has the rest.</li><li><b>⌘Z</b> undoes (on iPad: tap with two fingers). Two fingers pan and pinch to zoom.</li><li><b>Drawings</b> (tap the file name at the top left) holds all your drawings; each saves itself as you work. Browsers can clear their storage, so use <b>Save (⌘S)</b> or <b>Back up all</b> now and then.</li><li>Your drawings stay on this device: fillcore has no account, sends them nowhere and needs no connection (its fonts are built in).</li></ul>
+      <ul><li>Pick a tool on the left. Its settings are in the bar at the top; <b>⋯</b> has the rest.</li><li><b>⌘Z</b> undoes (on iPad: tap with two fingers). Two fingers pan and pinch to zoom.</li><li><b>Drawings</b> (tap the file name at the top left) holds all your drawings; each saves itself as you work. Browsers can clear their storage, so use <b>Save (⌘S)</b> or <b>Back up all</b> now and then.</li><li>Your drawings stay on this device: Sketch Proto has no account, sends them nowhere and needs no connection (its fonts are built in).</li></ul>
       <div class="uiHelpBtns"><label class="uiHelpStart"><input type="checkbox" class="uiHelpStartCb"${pref("welcomeStart") ? " checked" : ""}> Show at start</label><button class="uiHelpGuideBtn">User guide</button><button class="uiHelpKeysBtn">Keyboard shortcuts</button><button class="uiHelpGo primary">Start drawing</button></div>
-      <p class="uiHelpFoot">© 2026 Claas Kuhnen. fillcore is open source under the <a href="${assetURL("LICENSE.txt")}" target="_blank" rel="noopener">MIT licence</a>. It includes three.js and opentype.js (both MIT).</p>`;
+      <p class="uiHelpFoot">© 2026 Claas Kuhnen. Sketch Proto is open source under the <a href="${assetURL("LICENSE.txt")}" target="_blank" rel="noopener">MIT licence</a>. It includes three.js and opentype.js (both MIT).</p>`;
     HELP.hidden = false; HELP.dataset.page = page;
     const x = HC.querySelector(".uiHelpX"); if (x) x.onclick = helpClose;
     const g = HC.querySelector(".uiHelpGo"); if (g) { g.onclick = helpClose; setTimeout(() => { try { g.focus(); } catch {} }); }
@@ -462,7 +462,7 @@
   if (standalone) body.classList.add("pwa");
   if ("serviceWorker" in navigator && window.isSecureContext && location.protocol !== "file:") addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch((e) => console.warn("offline copy:", e)); });
   const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  let installEv = null; const miInstall = mi("Install fillcore…", async () => {
+  let installEv = null; const miInstall = mi("Install Sketch Proto…", async () => {
     closePop();
     if (installEv) { installEv.prompt(); try { const r = await installEv.userChoice; if (r && r.outcome === "accepted") miInstall.hidden = true; } catch {} installEv = null; return; }
     if (iOS) { try { toast("In Safari: tap Share (the square with the arrow), then Add to Home Screen. The Home Screen app keeps its own drawings: bring them over with Drawings → Back up all here, then Restore backup… in the app."); } catch {} }
@@ -472,13 +472,13 @@
   const miOffline = mi("Download for offline use…", async () => {
     closePop();
     try { const r = await fetch("fillcore-offline.html", { method: "HEAD", cache: "no-store" }); if (!r.ok) throw new Error(); } catch { try { toast("The offline file comes with the published app (web/release.py builds it)."); } catch {} return; }
-    const a = document.createElement("a"); a.href = "fillcore-offline.html"; a.download = "fillcore.html"; document.body.append(a); a.click(); a.remove();
-    try { toast("fillcore.html: open it in Chrome or Edge from any folder, USB stick or network share. It works without internet; its drawings stay in that browser."); } catch {}
+    const a = document.createElement("a"); a.href = "fillcore-offline.html"; a.download = "Sketch Proto.html"; document.body.append(a); a.click(); a.remove();
+    try { toast("Sketch Proto.html: open it in Chrome or Edge from any folder, USB stick or network share. It works without internet; its drawings stay in that browser."); } catch {}
   });
   miOffline.hidden = iOS || standalone || location.protocol === "file:"; miPrefs.before(miOffline);
   addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEv = e; if (!standalone) miInstall.hidden = false; });
-  addEventListener("appinstalled", () => { miInstall.hidden = true; installEv = null; try { toast("fillcore is installed: open it from your apps. It keeps its own drawings (Drawings → Back up all / Restore backup… moves them)."); } catch {} });
-  if ("launchQueue" in window) window.launchQueue.setConsumer(async (p) => { // a .fillsketch double-clicked or opened with fillcore (installed, Chrome / Edge)
+  addEventListener("appinstalled", () => { miInstall.hidden = true; installEv = null; try { toast("Sketch Proto is installed: open it from your apps. It keeps its own drawings (Drawings → Back up all / Restore backup… moves them)."); } catch {} });
+  if ("launchQueue" in window) window.launchQueue.setConsumer(async (p) => { // a .fillsketch double-clicked or opened with Sketch Proto (installed, Chrome / Edge)
     for (const h of (p && p.files) || []) { try { const f = await h.getFile(); await openText(await f.text(), f.name.replace(/\.(fillsketch|json)$/i, ""), h); } catch (e) { console.warn("open file:", e); } }
   });
   if (standalone && iOS) { const b = $("uiFull"); if (b) b.hidden = true; } /* a Home Screen app on iPad already fills the screen */

@@ -1,4 +1,4 @@
-// fillcore viewer: Canvas2D front end over the raw-ABI WASM module (see ../src/lib.rs).
+// Sketch Proto (the app; its region-fill engine is fillcore): Canvas2D front end over the engine's raw-ABI WASM module (see ../src/lib.rs).
 // The app's own files by name (fonts/, vendor/, the wasm): the single-file build (web/release.py) answers from inside the page.
 function assetURL(p) { return (window.__fcAsset && window.__fcAsset(p)) || p; }
 // The app's own confirm / prompt (the browser's would end full screen): → Promise of true / false, or the text / null.
@@ -7933,7 +7933,7 @@ function demo() {
   timing.op = "demo load"; timing.edit = ms;
   layersPanel(); draw();
   newDocument();
-  toast("A quick tour of fillcore: everything on it is live. Select a circle and drag it: the colours and the hatching follow.");
+  toast("A quick tour of Sketch Proto: everything on it is live. Select a circle and drag it: the colours and the hatching follow.");
 }
 // The demo's tour: a title, a short note under each part, the pens at their real sizes, a CV curve with its comb and
 // CVs, a 3D model with its perspective lines, a part with dimensions in mm. Built on the Line art layer (strokes,
@@ -7942,7 +7942,7 @@ function demoTour(lines) {
   const add = (...a) => on(lines, () => addPts(...a)); /* every stroke on the Line art layer */
   const MM = 96 / 25.4, L = layerOf(lines), B = brushesOf(L), ink = "#1d1d1f", note = "#55555b";
   const T = (x, y, str, size = 11, o = {}) => texts.push({ x, y, str, font: "osifont", size, bold: !!o.bold, italic: false, align: "left", color: o.color || note, lh: 1.3 });
-  T(50, -62, "fillcore — a quick tour", 30, { bold: true, color: ink });
+  T(50, -62, "Sketch Proto — a quick tour", 30, { bold: true, color: ink });
   T(50, -22, "Everything here is live: select a part and move it, change it, or try a tool on it. Your own drawings: tap the name at the top left.", 12);
   // row 1: the regions above (Venn, a loop drawn with a gap, a box with an island) and a 3D model (added a moment later)
   T(50, 280, "1  Live fills", 14, { bold: true, color: ink });
@@ -8080,7 +8080,7 @@ async function demoCar(lines, con) { // the 3D model for part 4: imported like a
   on(con, () => W.fc_resolve()); refresh(con); W.fc_use_layer(active);
   pxSel = null; setTool("pen"); setActive(lines); undo.length = 0; redo.length = 0; layersPanel(); draw(); changed(); setDirty(false);
   setTimeout(() => { im._cb = null; docVer++; try { navPic = null; } catch {} draw(); try { fitDrawing(); } catch {} }, 400); /* one full redraw with the new picture, the whole tour in view */
-  toast("A quick tour of fillcore: everything on it is live. Select a circle and drag it: the colours and the hatching follow."); /* (instead of the 3D import's own message) */
+  toast("A quick tour of Sketch Proto: everything on it is live. Select a circle and drag it: the colours and the hatching follow."); /* (instead of the 3D import's own message) */
 }
 const MM_DEMO = 96 / 25.4;
 function stress(n) {
@@ -18433,7 +18433,7 @@ function serialize(opt = {}) { // opt.tileRefs: paint tiles as references (autos
 }
 
 function loadDoc(doc, name) {
-  if (!doc || doc.format !== FORMAT) throw new Error("not a fillcore sketch file");
+  if (!doc || doc.format !== FORMAT) throw new Error("not a Sketch Proto drawing file");
   if (doc.version > VERSION) throw new Error(`file version ${doc.version} is newer than this viewer (${VERSION})`);
   const t = performance.now();
   reset();
@@ -18520,7 +18520,7 @@ function loadDoc(doc, name) {
 function setDirty(d) {
   dirty = d;
   $("docName").textContent = docName + (dirty ? " •" : "");
-  document.title = (dirty ? "• " : "") + docName + " — fillcore";
+  document.title = (dirty ? "• " : "") + docName + " — Sketch Proto";
 }
 function changed() {
   clearTimeout(changed.rowT); changed.rowT = setTimeout(() => { try { const L = cur(); if (L && L.kind === "paint" && imgsOf(L).length && (!!layerBox(L) !== !!L._rowP || L._rowV !== docVer)) layersPanel(); } catch {} }, 250); /* (a paint layer with images: its Paint row appears, goes, and its picture updates after painting) */
@@ -18640,7 +18640,7 @@ async function adbRestore() { // the saved drawing with its tiles as blob URLs, 
 }
 function newDocument() { fileHandle = null; docName = "untitled"; setDirty(false); try { libTouched(); } catch {} clearTimeout(autosaveT); autosaveT = setTimeout(autosave, 800); }
 
-const PICK_TYPES = [{ description: "fillcore sketch", accept: { "application/json": [".fillsketch", ".json"] } }];
+const PICK_TYPES = [{ description: "Sketch Proto drawing", accept: { "application/json": [".fillsketch", ".json"] } }];
 async function save(as = false) {
   const json = JSON.stringify(serialize());
   if (window.showSaveFilePicker) {
@@ -19747,7 +19747,7 @@ async function libBackup() {
   if (!list.length) { toast("No drawings to back up."); return; }
   files.unshift({ name: "fillcore-backup.json", data: new TextEncoder().encode(JSON.stringify({ format: "fillcore-backup", version: 1, made: new Date().toISOString(), drawings: list }, null, 1)) });
   const day = new Date().toISOString().slice(0, 10), zip = zipStore(files);
-  const r = await shareOrDownload(zip, `fillcore backup ${day}.zip`, "fillcore backup");
+  const r = await shareOrDownload(zip, `Sketch Proto backup ${day}.zip`, "Sketch Proto backup");
   if (r !== "cancelled") toast(`Backed up ${list.length} drawing${list.length === 1 ? "" : "s"} (${(zip.size / 1e6).toFixed(1)} MB).`);
 }
 async function libRestore(file) {

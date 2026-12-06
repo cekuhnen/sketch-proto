@@ -1,6 +1,8 @@
-# fillcore: live region fill spike
+# Sketch Proto
 
-fillcore is © 2026 Claas Kuhnen and open source under the [MIT licence](LICENSE). **Using the app:** see the one-page [user guide](web/www/guide.html) (in the app: menu → *User guide*); this README is the development log. It includes [three.js](https://threejs.org) and [opentype.js](https://github.com/opentypejs/opentype.js), both MIT (their licences are in `web/www/vendor/`).
+**Sketch Proto** is a browser app to sketch, draft and refine vector drawings, with live region fills, pixel paint, images and 3D models. Its region-fill engine is **fillcore**, pure Rust compiled to WebAssembly (this repository's `src/`, documented below).
+
+Sketch Proto and fillcore are © 2026 Claas Kuhnen and open source under the [MIT licence](LICENSE). **Using the app:** see the one-page [user guide](web/www/guide.html) (in the app: menu → *User guide*); this README is the development log. It includes [three.js](https://threejs.org) and [opentype.js](https://github.com/opentypejs/opentype.js), both MIT (their licences are in `web/www/vendor/`).
 
 The first spike of the fill engine from [`../FILL_ENGINE.md`](../FILL_ENGINE.md). It is pure Rust with no dependencies.
 
