@@ -2193,6 +2193,7 @@ function drawNow() {
   drawPenSnap(px); drawPenLen();
   drawCombs(px);
   drawSelCVs(px);
+  try { m3GizmoDraw(ctx, px); } catch {} /* (the 3D model's axis handles, model3d.js) */
   drawFshapeLive(px);
   drawArray(px);
   drawGuide(px);
@@ -3581,6 +3582,7 @@ cv.addEventListener("wheel", (e) => {
 
 addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
+  try { if (m3Nudge(e)) { e.preventDefault(); return; } } catch {} /* (arrow keys move a 3D model locked to the grid) */
   if (shapeToolKey(e)) { e.preventDefault(); return; }
   if (copyKey(e)) { e.preventDefault(); return; }
   if (e.key === "Escape" && styleDrop) { styleDropSet(false); return; }

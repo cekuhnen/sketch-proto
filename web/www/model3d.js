@@ -432,7 +432,7 @@ function m3Lock(T) {
     const xc = [S.d3(X, B.r), S.d3(X, u), -S.d3(X, f)], q = S.a1.map((v, i) => Math.cos(sp) * v - Math.sin(sp) * S.a2[i]); flip = S.d3(xc, q) < 0;
   }
   try { canvasUI(); } catch {}
-  m3Change(own ? "lock to grid" : "match the grid", (m) => { m.scene = flip ? { k, flip: true } : { k }; return m; }, T).then(() => toast(own ? "Locked to the grid: drag it to move it across the view (its perspective follows), Shift-drag to slide it along the ground, Alt-drag for closer / further. Drag a vanishing point to change the view of every locked model." : "The model now matches your grid: its edges run to the vanishing points. Drag it to place it in the scene (Shift: along the ground, Alt: closer / further)."));
+  m3Change(own ? "lock to grid" : "match the grid", (m) => { m.scene = flip ? { k, flip: true } : { k }; return m; }, T).then(() => toast(own ? "Locked to the grid: drag the X, Y and Z handles to slide it along the grid (arrow keys and PgUp / PgDn nudge it), or drag it to move it across the view (Shift: along the ground, Alt: closer / further). Drag a vanishing point to change the view of every locked model." : "The model now matches your grid: its edges run to the vanishing points. Drag it to place it in the scene (Shift: along the ground, Alt: closer / further)."));
 }
 function m3Unlock(T) { // back to its own camera, seen from where the scene camera saw it
   const SV = m3SceneView(T.im);
@@ -571,20 +571,24 @@ async function m3Change(label, fn, T = m3Target()) {
 function camDown(e, wx, wy) {
   const T = m3Target(wx, wy); if (!T) { m3NoModel(); return; }
   if (T.im.model.lock) { m3Locked(); return; }
-  pxSel = { layer: T.L.id, kind: "img", id: T.im.id };
-  const sc = !!T.im.model.scene, mode = sc ? (e.shiftKey ? "ground" : e.altKey ? "sdolly" : "smove") : e.shiftKey ? "pan" : e.altKey ? "dolly" : "orbit"; // locked to the grid: it moves in the scene instead
-  live = { kind: "cam3d", L: T.L, im: T.im, mode, m0: T.im.m.slice(), x0: e.clientX, y0: e.clientY, cam0: { ...T.im.model.cam, target: T.im.model.cam.target.slice() }, from: imgCopy(T.L), src0: T.im.src, ready: false };
+  const GZ = m3Gizmo(m3Target()), hz = GZ && m3GizmoHit(GZ, wx, wy); // a handle of the axis gizmo (locked to the grid): move along that grid direction only
+  if (hz) { const T2 = m3Target(); pxSel = { layer: T2.L.id, kind: "img", id: T2.im.id }; T.L = T2.L; T.im = T2.im; }
+  else pxSel = { layer: T.L.id, kind: "img", id: T.im.id };
+  const sc = !!T.im.model.scene, mode = hz ? "axis" : sc ? (e.shiftKey ? "ground" : e.altKey ? "sdolly" : "smove") : e.shiftKey ? "pan" : e.altKey ? "dolly" : "orbit"; // locked to the grid: it moves in the scene instead
+  live = { kind: "cam3d", L: T.L, im: T.im, mode, m0: T.im.m.slice(), x0: e.clientX, y0: e.clientY, cam0: { ...T.im.model.cam, target: T.im.model.cam.target.slice() }, from: imgCopy(T.L), src0: T.im.src, ready: false, cx: e.clientX, cy: e.clientY };
+  if (hz) { live.ax = hz.k; live.axv = hz.a; live.u = hz.u; live.X0 = hz.X.slice(); live.pw0 = [wx, wy]; live.sc0 = { ...T.im.model.scene }; }
   const g = live; m3Lib().then(() => m3Entry(g.im.model)).then(() => { g.ready = true; if (live === g && g.moved) camMove(g, null); }).catch((err) => { toast(`The model couldn't be loaded (${err.message}).`); if (live === g) live = null; });
   cv.style.cursor = "grabbing"; camUI(); draw(); // (a "3D model" grid switches to the model you tap)
 }
 function camMove(g, e) {
-  if (e) { g.dx = e.clientX - g.x0; g.dy = e.clientY - g.y0; g.moved = g.moved || Math.hypot(g.dx, g.dy) > 2; }
+  if (e) { g.cx = e.clientX; g.cy = e.clientY; g.dx = e.clientX - g.x0; g.dy = e.clientY - g.y0; g.moved = g.moved || Math.hypot(g.dx, g.dy) > 2; }
   if (!g.ready || !g.moved) return;
   const c = { ...g.cam0, target: g.cam0.target.slice() }, dx = g.dx || 0, dy = g.dy || 0;
-  if (g.mode === "smove" || g.mode === "ground" || g.mode === "sdolly") { // locked to the grid: move it in the scene (its picture moves / scales; the view follows)
+  if (g.mode === "smove" || g.mode === "ground" || g.mode === "sdolly" || g.mode === "axis") { // locked to the grid: move it in the scene (its picture moves / scales; the view follows)
     const im = g.im; if (g.w0 == null) { g.w0 = im.w; g.h0 = im.h; g.sc0 = im.model.scene; } im.w = g.w0; im.h = g.h0; im.model = { ...im.model, scene: g.sc0 }; // (each step from where the drag began)
     const m0 = g.m0, s0 = Math.hypot(m0[0], m0[1]) || 1, ax = g.sc0.ax ?? im.w / 2, ay = g.sc0.ay ?? im.h / 2, c0 = [m0[4] + s0 * ax, m0[5] + s0 * ay], p = [c0[0] + dx / view.s, c0[1] + dy / view.s]; let s1 = s0, c1 = c0;
     if (g.mode === "smove") c1 = p;
+    else if (g.mode === "axis") { const E = M3.cache.get(im.model.mid), [wx, wy] = toWorld(g.cx, g.cy), S = m3SceneCam(); if (!E || S.err) return; let t = m3AxisT(S, g.X0, g.axv, g.u, (wx - g.pw0[0]) * g.u[0] + (wy - g.pw0[1]) * g.u[1], E.radius); if (!(g.ctrl || e && (e.ctrlKey || e.metaKey))) { const st = E.radius * M3_STEP; t = Math.round(t / st) * st; } const Y = m3Place(im, S, g.X0.map((v, i) => v + g.axv[i] * t), g.sc0, true); if (!Y) return; s1 = Y.s; c1 = Y.c; } /* (snaps in steps of a quarter of the model's size; Ctrl/⌘: free) */
     else if (g.mode === "sdolly") s1 = s0 / Math.exp(dy * 0.006);
     else { const S = m3SceneCam(); if (!S.err) { const kk = im.model.scene.k, h0 = S.d3(S.dir(c0), S.up) * kk / s0, d = S.dir(p), den = S.d3(d, S.up); if (Math.abs(den) > 1e-6 && h0 / den > 0) { s1 = kk / (h0 / den); c1 = p; } } } // along the ground: the same height, so nearer the horizon is further away
     im.m = [s1, 0, 0, s1, c1[0] - s1 * ax, c1[1] - s1 * ay]; m3SceneFit(im);
@@ -606,8 +610,61 @@ async function camUp(g) {
   if (g.raf) cancelAnimationFrame(g.raf);
   if (!g.moved || !g.ready) { g.im.src = g.src0; return; }
   g.im.src = m3RenderNow(g.im); g.im.data = null; docVer++;
-  const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", ground: "move along the ground", sdolly: "move closer / further" }[g.mode] || "camera";
+  const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", axis: "move along the grid", ground: "move along the ground", sdolly: "move closer / further" }[g.mode] || "camera";
   push({ t: "imgs", layer: g.L.id, label, from: g.from, to: imgCopy(g.L) }); timing.op = label; changed(); camUI(); draw();
+}
+// ── the axis gizmo (a model locked to the grid): handles along the grid's own directions — red to VP1, blue to VP2, green up ──
+// Drag a handle: the model slides along that one direction (a straight line to its vanishing point), in steps of a quarter of
+// its size (Ctrl/⌘: free). Arrow keys nudge it the same way: ←/→ across, ↑/↓ further / closer, PgUp/PgDn up / down (Shift: 4×).
+const M3_STEP = 0.25, M3_AX = [{ k: "x", col: "#d9433b", lab: "X", name: "to VP1" }, { k: "y", col: "#2f6fd6", lab: "Z", name: "up" }, { k: "z", col: "#2f9e5a", lab: "Y", name: "to VP2" }]; /* (CAD names and colours: X red and Y green on the ground, Z blue up; k is the code's own key, y = up) */
+const m3Proj = (S, X) => { const zz = -X[2]; return [S.P[0] + S.F * X[0] / zz, S.P[1] - S.F * X[1] / zz]; };
+function m3Gizmo(T) { // → { c, X, S, h: [{ k, col, a, u, end }] } for a model locked to the grid, else null
+  if (!T || !T.im.model || !T.im.model.scene) return null; const E = M3.cache.get(T.im.model.mid); if (!E) return null;
+  const SV = m3SceneView(T.im); if (!SV) return null; const { S, X } = SV, R = E.radius, zz0 = -X[2], c = SV.c, ax = [S.a1, S.up, S.a2];
+  const h = ax.map((a, i) => { const L = Math.min(R * 0.5, Math.max(1e-6, (zz0 - R * 0.15) / Math.max(Math.abs(a[2]), 1e-9))), q = m3Proj(S, X.map((v, j) => v + a[j] * L)), d = [q[0] - c[0], q[1] - c[1]], l = Math.hypot(d[0], d[1]), u = l > 1e-9 ? [d[0] / l, d[1] / l] : [i === 1 ? 0 : 1, i === 1 ? -1 : 0]; return { ...M3_AX[i], a, u, end: [c[0] + u[0] * 68 / view.s, c[1] + u[1] * 68 / view.s] }; });
+  return { c, X, S, h };
+}
+function m3GizmoHit(G, wx, wy) {
+  const px = 1 / view.s; let best = null;
+  for (const o of G.h) { const dx = o.end[0] - G.c[0], dy = o.end[1] - G.c[1], l2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((wx - G.c[0]) * dx + (wy - G.c[1]) * dy) / l2)), de = Math.hypot(wx - o.end[0], wy - o.end[1]), dl = Math.hypot(wx - G.c[0] - t * dx, wy - G.c[1] - t * dy);
+    const d = de <= 16 * px ? de : t > 0.25 && dl <= 8 * px ? dl + 5 * px : Infinity; if (d < Infinity && (!best || d < best.d)) best = { d, o }; }
+  return best && { k: M3_AX.findIndex((x) => x.k === best.o.k), a: best.o.a, u: best.o.u, X: G.X };
+}
+function m3GizmoDraw(ctx, px) {
+  if (tool !== "camera" || maskEdit) return; const T = m3Target(), G = m3Gizmo(T); if (!G) return;
+  const act = live && live.kind === "cam3d" && live.mode === "axis" ? live.ax : -1;
+  ctx.save(); ctx.lineCap = "round"; ctx.font = `600 ${9.5 * px}px system-ui,sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  G.h.forEach((o, i) => { if (act >= 0 && i !== act) ctx.globalAlpha = 0.25; else ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 4 * px; ctx.beginPath(); ctx.moveTo(G.c[0], G.c[1]); ctx.lineTo(o.end[0], o.end[1]); ctx.stroke();
+    ctx.strokeStyle = o.col; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.moveTo(G.c[0], G.c[1]); ctx.lineTo(o.end[0], o.end[1]); ctx.stroke();
+    ctx.fillStyle = o.col; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.75 * px; ctx.beginPath(); ctx.arc(o.end[0], o.end[1], 9.5 * px, 0, 7); ctx.stroke(); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.fillText(o.lab, o.end[0], o.end[1] + px * 0.5); });
+  ctx.restore();
+}
+function m3AxisT(S, X0, a, u, q, R) { // the distance t along axis a from X0 whose picture is q (canvas units) along u from where it began
+  const zz0 = -X0[2], lim = (zz0 - R * 0.15) / Math.max(Math.abs(a[2]), 1e-9), lo0 = a[2] > 0 ? -1e4 * R : -lim, hi0 = a[2] > 0 ? lim : 1e4 * R, /* (a[2] > 0: moving that way comes towards the camera, so the far end is limited; else the near end) */ c0 = m3Proj(S, X0);
+  let lo = Math.max(lo0, -1e4 * R), hi = Math.min(hi0, 1e4 * R);
+  const f = (t) => { const p = m3Proj(S, X0.map((v, i) => v + a[i] * t)); return (p[0] - c0[0]) * u[0] + (p[1] - c0[1]) * u[1]; };
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (f(m) < q) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+function m3Place(im, S, Xn, sc, noFit = false) { // put a locked model's centre at Xn (camera coordinates): its picture moves and scales
+  if (-Xn[2] < 1e-6) return null; const s1 = sc.k / Math.hypot(Xn[0], Xn[1], Xn[2]) /* (the picture's scale is k / the distance along the ray, not the depth) */, c = m3Proj(S, Xn), ax = sc.ax ?? im.w / 2, ay = sc.ay ?? im.h / 2;
+  if (noFit) return { s: s1, c }; /* (a drag: camMove sets the picture and fits it once) */ im.m = [s1, 0, 0, s1, c[0] - s1 * ax, c[1] - s1 * ay]; m3SceneFit(im); return { s: s1, c };
+}
+function m3Nudge(e) { // arrow keys: nudge a model locked to the grid (Camera tool)
+  if (tool !== "camera" || live || maskEdit || e.metaKey || e.ctrlKey || e.altKey) return false;
+  const key = e.key; if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(key)) return false;
+  const T = m3Target(); if (!T || !T.im.model.scene || T.im.model.lock) return false; const G = m3Gizmo(T); if (!G) return false;
+  const E = M3.cache.get(T.im.model.mid), st = E.radius * M3_STEP * (e.shiftKey ? 4 : 1);
+  const gx = G.h[0], gz = G.h[2], horiz = Math.abs(gx.u[0]) >= Math.abs(gz.u[0]) ? [gx, gz] : [gz, gx]; // across: the ground direction that runs more sideways on screen
+  let o, t;
+  if (key === "ArrowLeft" || key === "ArrowRight") { o = horiz[0]; t = (key === "ArrowRight" ? 1 : -1) * (o.u[0] >= 0 ? 1 : -1) * st; }
+  else if (key === "ArrowUp" || key === "ArrowDown") { o = horiz[1]; t = (key === "ArrowUp" ? 1 : -1) * (Math.abs(o.a[2]) > 1e-4 ? (o.a[2] < 0 ? 1 : -1) : (o.u[1] < 0 ? 1 : -1)) * st; } // up: further away
+  else { o = G.h[1]; t = (key === "PageUp" ? 1 : -1) * st; }
+  const im = T.im, from = imgCopy(T.L), sc = { ...im.model.scene }; im.model = { ...im.model, scene: sc };
+  const Y = m3Place(im, G.S, G.X.map((v, i) => v + o.a[i] * t), sc); if (!Y) { toast("That is too close to the camera."); return true; }
+  im.src = m3RenderNow(im); im.data = null; docVer++; push({ t: "imgs", layer: T.L.id, label: "nudge along the grid", from, to: imgCopy(T.L) }); timing.op = "nudge along the grid"; changed(); camUI(); draw(); return true;
 }
 // ── its bar (and ⋯: light, section) ──
 const M3_VIEWS = { front: [0, 0], side: [90, 0], top: [0, 89.9], iso: [45, 35.264] };
@@ -624,7 +681,7 @@ function camUI() {
   const sl = (id, out, v, f) => { if (!$(id).dataset.drag) { if (+$(id).value !== v) $(id).value = v; $(out).textContent = f(v); } }; // (not while it is being dragged: setting a range input mid-drag makes it jump)
   sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
-  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag: move · Shift: along the ground · Alt: closer / further" : "drag: orbit · Shift: pan · Alt: dolly");
+  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
 }
 $("camPersp").onclick = () => m3Change("perspective", (m) => { m.cam.proj = "persp"; return m; });
 $("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); camUI(); return; } if (e.target.checked) m3Lock(T); else m3Unlock(T); };
