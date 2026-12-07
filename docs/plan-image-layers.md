@@ -1,6 +1,6 @@
 # Plan: separate Paint layers and Image layers
 
-Status: proposal, not started · 2026-12-06
+Status: in progress on branch `image-layers` · phases 1, 4 and 4b done (2026-12-06)
 
 ## Why
 
@@ -61,7 +61,8 @@ Each phase ends with real-input tests in the preview: canvas clicks and drags, p
 
 ### 4. Reference images
 - A layer toggle, **Reference**: the layer is skipped by Select picks and box selection, the paint tools don't paint on it, it's shown in the row with an eye-plus-pin icon, and its opacity is set to a remembered value (default 50 %).
-- Optionally, the wand and the Bucket's "visible" sampling ignore reference layers.
+- References are left out of every export: PNG, SVG and PDF (raster and vector). The screen, the eyedropper and the library thumbnails still show them.
+- The wand and the Bucket still sample references (useful for tracing).
 - *Test:* sketch over a reference with Pen, Brush and Select; the reference never gets picked.
 
 ### 4b. Place inside (textures into path regions)
@@ -78,6 +79,8 @@ New, in one step instead of three (as with placing an image into a frame in Illu
 - **Layers panel:** the layer's mask chip reads "inside: ‹layer name›". Tapping it opens the mask as usual.
 - **Which regions count:** those of the image layer's own **Fill regions from** layer if set, otherwise the topmost visible vector layer under the pointer (the rule `maskDrawnRegionLayer` already uses).
 - *Test:* with real drags: drop a texture into one region and check the clip and cover fit; slide and scale it while the clip stays; edit the spline and see the clip follow; Shift-add a region; undo each step. On iPad, check the drop highlight is quick on a busy vector layer (region lookup measured at ≈0.1 ms on 2026-12-06).
+
+**As built (2026-12-06):** an **Inside** button in the selected image's bar (in the bar's ••• when it is narrow) turns placing on; a tap on a closed area places the image there (cover fit, live clip, one undo step) and ends it; Shift-tap adds and Alt-tap removes areas while it stays on; Esc ends it. A drag-to-drop was left out: a plain drag already moves the image, and a drop that snaps into whatever area is under the pointer would catch ordinary moves. The area under the pointer lights up on hover (mouse, Pencil hover); the clip's outline shows dashed while the image is selected.
 
 ### 5. Opening older drawings (migration)
 Run on load and when pasting a document. Saved files are not touched until the next save.
@@ -107,5 +110,5 @@ About 5–7 working sessions: phases 1 and 2 together are the largest; 3, 4 and 
 
 1. A paint tool on an image layer: edit the image (as planned), or start a new paint layer above it automatically?
 2. Lift / copy pixels from a paint layer: a new image layer (planned), or keep it on the same paint layer?
-3. Reference: should it also be excluded from export, so references don't end up in the final image?
+3. ~~Reference: should it also be excluded from export?~~ Decided 2026-12-06: yes, left out of all exports.
 4. One image per layer strictly, or allow a few images in an image layer as a set (for example a sheet of textures)?
