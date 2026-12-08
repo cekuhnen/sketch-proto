@@ -667,7 +667,9 @@
       </div>
       <div class="cvrow"><label title="Snap onto the grid: Line, Shape and Pen put points (and stroke starts/ends) on grid points and vanishing points"><input id="cvGridSnap" type="checkbox" checked> snap to points</label>
       <label title="Align to the grid: Line and Shape lock to grid directions, and Pen strokes that head along a grid line (or towards a vanishing point) follow it. Ctrl/⌘: free."><input id="cvGridAlign" type="checkbox" checked> align to lines</label></div>
-      <div class="cvrow" id="cvGridSizeRow"><label title="Grid spacing (in the units above)">spacing <input id="cvGridSize" type="number" min="0.0001" step="any" style="width:70px"></label><span class="muted" id="cvGridUnit"></span></div>
+      <div class="cvrow" id="cvGridPresetRow"><label for="cvGridPreset">scale</label><select id="cvGridPreset" title="Grid · subunit"><option value="">custom</option><optgroup label="Metric"><option value="mm|10|10">1 cm · 1 mm</option><option value="mm|50|5">5 cm · 1 cm</option><option value="cm|10|10">10 cm · 1 cm</option><option value="m|1|10">1 m · 10 cm</option><option value="m|1|4">1 m · 25 cm</option></optgroup><optgroup label="Imperial"><option value="in|1|8">1″ · 1/8″</option><option value="in|1|4">1″ · 1/4″</option><option value="ft|1|12">1′ · 1″</option><option value="ft|1|4">1′ · 3″</option><option value="ft|4|4">4′ · 1′</option></optgroup></select></div>
+      <div class="cvrow" id="cvGridSizeRow"><label title="Size of one grid cell (the heavy lines), as a real length: the drawing scale applies">grid <input id="cvGridSize" type="number" min="0.0001" step="any" style="width:70px"></label><select id="cvGridUnit" title="The grid's unit" style="flex:0 0 auto;width:64px"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option><option value="px">px</option></select></div>
+      <div class="cvrow" id="cvGridSubRow"><label title="Subunits (the light lines, and what snapping uses): how many parts each grid cell has. 1: none.">divided into <input id="cvGridSub" type="number" min="1" max="100" step="1" style="width:52px"></label><span class="muted" id="cvGridSubLen"></span></div>
       <div class="muted" id="cvGridHint"></div>
     </details>
     <details id="cvAbBox"><summary class="lbl">Artboards</summary>
@@ -725,6 +727,7 @@
 <div class="panel bchips" id="blendChips" hidden title="Change this blend (one undo step). Drag the round handle on the blend up or down to change its tension.">
   <button data-m="new" title="The blend as its own stroke">Separate</button><button data-m="join" title="Merge the strokes and the blend into one (needs two ends)">Join</button><button data-m="cut" title="Cut off the overshoots; strokes stay separate">Trim</button><button data-m="trim" title="Cut off the overshoots and merge into one stroke">Trim &amp; join</button><button id="bcG2" title="Continuity: G1 → G2 → G3 (tap to cycle)">G1</button>
 </div>
+<div id="gridTag" hidden></div>
 <div class="toast" id="toast"></div>
 <script src="app.js"></script>
 <script src="model3d.js"></script>

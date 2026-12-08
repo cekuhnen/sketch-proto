@@ -69,7 +69,8 @@ let live = null; // in-progress gesture
 const sel = { layer: 0, strokes: new Set(), fills: new Set(), more: new Map() }; // more: other layers' selected strokes/fills (select on all layers)
 let drawQueued = 0; // see draw()
 let units = { unit: "px", scale: 1 }; // see "canvas: units & scale, grids, artboards"
-let cgrid = { type: "off", size: 20, snap: true, align: true, vp: null }; // vp: vanishing points (perspective)
+let cgrid = gridDefault(); // size: one grid cell (heavy lines), sub: its divisions (light lines), unit: the grid's own unit (null: the document's); vp: vanishing points (perspective)
+function gridDefault() { return { type: "off", size: 50 * 96 / 25.4, sub: 5, unit: null, snap: true, align: true, vp: null }; } // 50 mm in 5
 let artboards = []; // { name, x, y, w, h, fmt } in canvas units
 const PAPERS = [["default", null, "Warm white (default)"], ["white", "#ffffff", "White"], ["grey", "#8e8e8a", "Grey (toned)"], ["black", "#141414", "Black"], ["blue", "#1d3a5c", "Blue (blueprint)"], ["brown", "#b38b5d", "Brown (kraft)"]];
 let paperCol = null; // the paper (canvas background) colour, saved with the drawing; null: the default warm white
@@ -3860,11 +3861,44 @@ let abLandscape = false;
 
 // ── grid geometry ──
 const ISO = Math.sqrt(3) / 2;
-function gridStep() { // the spacing drawn (and snapped to) at this zoom: coarser when the cells get tiny
+function gridStep() { // the spacing drawn (and snapped to) at this zoom: the subunits; the grid cells when those get tiny; coarser still when the cells do
   let s = cgrid.size; if (!(s > 0)) return null;
+  const m = s / Math.max(1, cgrid.sub || 1); if (m * view.s >= 7) return m;
   while (s * view.s < 7) s *= 5;
   return s;
 }
+const gridEvery = (s) => s < cgrid.size * (1 - 1e-6) ? Math.round(cgrid.size / s) : 1; // a heavy line every so many drawn lines
+// The grid's own unit: its size is real (times the drawing scale), in this unit.
+const gridUnit = () => cgrid.unit || units.unit;
+const gridToU = (v, u = gridUnit()) => u === "px" ? v : v / PX_MM * units.scale / UNIT_MM[u];
+const gridFromU = (v, u = gridUnit()) => u === "px" ? v : v * UNIT_MM[u] / units.scale * PX_MM;
+function gridInches(x) { // 1″, 1/8″, 1 1/2″
+  const w = Math.floor(x + 1e-6), f = x - w;
+  if (Math.abs(f) < 1e-5) return w + "″";
+  for (const d of [2, 4, 8, 16, 32, 64]) if (Math.abs(f * d - Math.round(f * d)) < 1e-4) return (w ? w + " " : "") + Math.round(f * d) + "/" + d + "″";
+  return +x.toPrecision(3) + "″";
+}
+function gridLen(v) { // a grid length as written on a drawing: 1′, 1″, 1 m, 10 cm
+  let u = gridUnit(), x = gridToU(v, u);
+  if (u === "ft") { if (x < 1 - 1e-6) return gridInches(x * 12); const f = Math.floor(x + 1e-6), r = (x - f) * 12; return r < 1e-4 ? f + "′" : f + "′ " + gridInches(r); }
+  if (u === "in") return gridInches(x);
+  if (u === "m" && x < 1 - 1e-6) { u = "cm"; x *= 100; }
+  if (u === "cm" && x < 1 - 1e-6) { u = "mm"; x *= 10; }
+  return +x.toPrecision(4) + " " + u;
+}
+function gridTagUpdate() { // the grid's scale, on the canvas (square and isometric)
+  const el = $("gridTag"); if (!el) return;
+  const s = cgrid.type === "square" || cgrid.type === "iso" ? gridStep() : null;
+  let t = "";
+  if (s) {
+    const n = cgrid.sub > 1 ? cgrid.sub : 1, cell = gridLen(cgrid.size);
+    if (s > cgrid.size * (1 + 1e-6)) t = `lines every ${gridLen(s)} · grid ${cell} (zoom in)`;
+    else t = `grid ${cell}` + (n > 1 ? ` · sub ${gridLen(cgrid.size / n)}` + (s < cgrid.size * (1 - 1e-6) ? "" : " (zoom in)") : "");
+    if (units.scale !== 1) t += ` · 1:${units.scale}`;
+  }
+  el.hidden = !t; if (el.textContent !== t) el.textContent = t;
+}
+function setDrawingScale(k) { cgrid.size *= units.scale / k; units.scale = k; } // the grid keeps its real size
 function gridNode(x, y) {
   const s = gridStep(); if (!s) return null;
   if (cgrid.type === "square") return [Math.round(x / s) * s, Math.round(y / s) * s];
@@ -4038,51 +4072,51 @@ function drawBackdrop(px) {
   const minor = "rgba(47,111,222,.10)", major = "rgba(47,111,222,.24)";
   if (t === "square" || t === "iso") {
     const s = gridStep(); if (!s) { ctx.restore(); return; }
-    const lines = (col, every) => { ctx.strokeStyle = col; ctx.beginPath(); return every; };
+    const n = gridEvery(s);
     if (t === "square") {
       for (const [col, m] of [[minor, false], [major, true]]) {
         ctx.strokeStyle = col; ctx.beginPath();
-        for (let i = Math.floor(vx0 / s); i * s <= vx1; i++) if ((i % 5 === 0) === m) { ctx.moveTo(i * s, vy0); ctx.lineTo(i * s, vy1); }
-        for (let j = Math.floor(vy0 / s); j * s <= vy1; j++) if ((j % 5 === 0) === m) { ctx.moveTo(vx0, j * s); ctx.lineTo(vx1, j * s); }
+        for (let i = Math.floor(vx0 / s); i * s <= vx1; i++) if ((i % n === 0) === m) { ctx.moveTo(i * s, vy0); ctx.lineTo(i * s, vy1); }
+        for (let j = Math.floor(vy0 / s); j * s <= vy1; j++) if ((j % n === 0) === m) { ctx.moveTo(vx0, j * s); ctx.lineTo(vx1, j * s); }
         ctx.stroke();
       }
     } else {
       const dx = s * ISO, k = Math.tan(Math.PI / 6), span = (vx1 - vx0) * k;
       for (const [col, m] of [[minor, false], [major, true]]) {
         ctx.strokeStyle = col; ctx.beginPath();
-        for (let i = Math.floor(vx0 / dx); i * dx <= vx1; i++) if ((i % 5 === 0) === m) { ctx.moveTo(i * dx, vy0); ctx.lineTo(i * dx, vy1); }
+        for (let i = Math.floor(vx0 / dx); i * dx <= vx1; i++) if ((i % n === 0) === m) { ctx.moveTo(i * dx, vy0); ctx.lineTo(i * dx, vy1); }
         for (const sg of [1, -1]) { // y = ±tan30·x + j·s
           const c0 = Math.min(vy0 - sg * k * vx0, vy0 - sg * k * vx1), c1 = Math.max(vy1 - sg * k * vx0, vy1 - sg * k * vx1);
-          for (let j = Math.floor(c0 / s); j * s <= c1; j++) if ((j % 5 === 0) === m) { ctx.moveTo(vx0, sg * k * vx0 + j * s); ctx.lineTo(vx1, sg * k * vx1 + j * s); }
+          for (let j = Math.floor(c0 / s); j * s <= c1; j++) if ((j % n === 0) === m) { ctx.moveTo(vx0, sg * k * vx0 + j * s); ctx.lineTo(vx1, sg * k * vx1 + j * s); }
         }
         ctx.stroke();
       }
     }
   } else if (t === "axo" && cgrid.ax) { // a 3D model in Ortho: parallel lines along its axes, through its centre
     const s = gridStep(); if (!s) { ctx.restore(); return; }
-    const o = cgrid.o || [0, 0], C = [[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]];
+    const o = cgrid.o || [0, 0], every = gridEvery(s), C = [[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]];
     for (const [col, m] of [[minor, false], [major, true]]) {
       ctx.strokeStyle = col; ctx.beginPath();
       for (const d of cgrid.ax) {
         const n = [-d[1], d[0]], off = C.map((q) => (q[0] - o[0]) * n[0] + (q[1] - o[1]) * n[1]), along = C.map((q) => (q[0] - o[0]) * d[0] + (q[1] - o[1]) * d[1]);
         const a0 = Math.min(...along), a1 = Math.max(...along), i0 = Math.ceil(Math.min(...off) / s), i1 = Math.floor(Math.max(...off) / s);
         if (i1 - i0 > 4000) continue;
-        for (let i = i0; i <= i1; i++) if ((i % 5 === 0) === m) { const bx = o[0] + n[0] * i * s, by = o[1] + n[1] * i * s; ctx.moveTo(bx + d[0] * a0, by + d[1] * a0); ctx.lineTo(bx + d[0] * a1, by + d[1] * a1); }
+        for (let i = i0; i <= i1; i++) if ((i % every === 0) === m) { const bx = o[0] + n[0] * i * s, by = o[1] + n[1] * i * s; ctx.moveTo(bx + d[0] * a0, by + d[1] * a0); ctx.lineTo(bx + d[0] * a1, by + d[1] * a1); }
       }
       ctx.stroke();
     }
   } else if (cgrid.vp) { // perspective: rays from each vanishing point, the horizon, and verticals/horizontals
-    const V = cgrid.vp, big = (vx1 - vx0 + vy1 - vy0) * 4, s = gridStep();
+    const V = cgrid.vp, big = (vx1 - vx0 + vy1 - vy0) * 4; let s = cgrid.size > 0 ? cgrid.size : 0; while (s && s * view.s < 35) s *= 5;
     ctx.strokeStyle = minor; ctx.beginPath();
     const n = 72;
     for (const v of V.slice(0, 2)) for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI; ctx.moveTo(v[0], v[1]); ctx.lineTo(v[0] + Math.cos(a) * big, v[1] + Math.sin(a) * big); }
     if (V[2]) { const v = V[2]; for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI; ctx.moveTo(v[0], v[1]); ctx.lineTo(v[0] + Math.cos(a) * big, v[1] + Math.sin(a) * big); } }
     if (s && t !== "p3" && cgrid.up && Math.abs(cgrid.up[0]) > 1e-6) { // a 3D model's grid on a turned picture: its verticals follow the picture
       const d = cgrid.up, n = [-d[1], d[0]], C = [[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]], off = C.map((q) => q[0] * n[0] + q[1] * n[1]), along = C.map((q) => q[0] * d[0] + q[1] * d[1]), a0 = Math.min(...along), a1 = Math.max(...along);
-      for (let i = Math.ceil(Math.min(...off) / s); i * s <= Math.max(...off); i++) if (i % 5 === 0) { ctx.moveTo(n[0] * i * s + d[0] * a0, n[1] * i * s + d[1] * a0); ctx.lineTo(n[0] * i * s + d[0] * a1, n[1] * i * s + d[1] * a1); }
+      for (let i = Math.ceil(Math.min(...off) / s); i * s <= Math.max(...off); i++) { ctx.moveTo(n[0] * i * s + d[0] * a0, n[1] * i * s + d[1] * a0); ctx.lineTo(n[0] * i * s + d[0] * a1, n[1] * i * s + d[1] * a1); }
     } else if (s && t !== "p3") { // verticals (and horizontals in 1-point)
-      for (let i = Math.floor(vx0 / s); i * s <= vx1; i++) if (i % 5 === 0) { ctx.moveTo(i * s, vy0); ctx.lineTo(i * s, vy1); }
-      if (t === "p1") for (let j = Math.floor(vy0 / s); j * s <= vy1; j++) if (j % 5 === 0) { ctx.moveTo(vx0, j * s); ctx.lineTo(vx1, j * s); }
+      for (let i = Math.floor(vx0 / s); i * s <= vx1; i++) { ctx.moveTo(i * s, vy0); ctx.lineTo(i * s, vy1); }
+      if (t === "p1") for (let j = Math.floor(vy0 / s); j * s <= vy1; j++) { ctx.moveTo(vx0, j * s); ctx.lineTo(vx1, j * s); }
     }
     ctx.stroke();
     ctx.strokeStyle = "rgba(229,72,77,.45)"; ctx.lineWidth = 1.4 * px; ctx.beginPath(); // horizon
@@ -4094,6 +4128,7 @@ function drawBackdrop(px) {
 }
 // Overlay (over the layers): artboard frames and names, vanishing-point handles.
 function drawCanvasOverlay(px) {
+  gridTagUpdate();
   const dpr = window.devicePixelRatio || 1;
   if (artboards.length) {
     ctx.save(); ctx.lineWidth = px; ctx.strokeStyle = "rgba(0,0,0,.28)";
@@ -4283,8 +4318,10 @@ function canvasUI() {
   $("cvUnit").value = units.unit; $("cvScale").value = units.scale; $("cvScale").disabled = units.unit === "px";
   try { const mo = $("cvGrid").querySelector('option[value="model"]'), any = layers.some((L) => L.kind === "paint" && imgsOf(L).some((x) => x.model)); if (mo) { mo.disabled = !any && !cgrid.link; mo.textContent = any ? "3D model (follows its camera)" : "3D model (import one first)"; } } catch {} /* (also at start-up, before everything is defined) */
   $("cvGrid").value = cgrid.link ? "model" : cgrid.type; $("cvGridSnap").checked = cgrid.snap !== false; $("cvGridAlign").checked = cgrid.align !== false;
-  $("cvGridSize").value = numU(toU(cgrid.size)); $("cvGridUnit").textContent = units.unit;
-  $("cvGridSizeRow").hidden = cgrid.type === "off" || cgrid.type === "p3";
+  const gu = gridUnit(), gsub = cgrid.sub || 1, gdiv = ["square", "iso", "axo"].includes(cgrid.type), gv = gridToU(cgrid.size);
+  $("cvGridSize").value = +gv.toFixed(4); $("cvGridUnit").value = gu; $("cvGridSub").value = gsub; $("cvGridSubLen").textContent = gsub > 1 ? "= " + gridLen(cgrid.size / gsub) + " each" : "no subunits";
+  { const sel = $("cvGridPreset"), hit = [...sel.options].find((o) => { const [u, v, n] = o.value.split("|"); return u === gu && Math.abs(v - gv) < 1e-4 && +n === gsub; }); sel.value = hit ? hit.value : ""; }
+  $("cvGridSizeRow").hidden = cgrid.type === "off" || cgrid.type === "p3"; $("cvGridPresetRow").hidden = $("cvGridSubRow").hidden = !gdiv;
   $("cvGridHint").textContent = cgrid.link ? (cgrid.type === "axo" ? "From the 3D model (Ortho): lines parallel to its axes. Align: Line, Shape and Pen follow them. It follows the camera; any other grid type, or dragging a vanishing point, stops that." : `From the 3D model's camera (now ${cgrid.type === "p3" ? "3" : cgrid.type === "p2" ? "2" : "1"}-point): the vanishing points are the model's axes. Camera 2-Point keeps verticals vertical; Ortho gives parallel lines. Any other grid type, or dragging a vanishing point, stops following.`) : { off: "", square: "Snap: Line, Shape and Pen start/end on grid points. Align: Line and Shape lock to horizontal/vertical, and Pen strokes that head that way follow the line.", iso: "Isometric: lines at 30°, 150° and vertical. Snap: grid points. Align: Line, Shape and Pen follow those directions.", p1: "Drag VP1 (it moves the horizon). Align: Line, Shape and Pen follow lines towards VP1 and horizontal/vertical.", p2: "Drag VP1 or VP2 (both stay on the horizon). Align: Line, Shape and Pen follow lines towards them and verticals.", p3: "Drag the three vanishing points (VP1 and VP2 share the horizon). Align: Line, Shape and Pen follow lines towards each." }[cgrid.type] || "";
   $("cvCustomRow").hidden = $("cvFormat").value !== "Custom"; $("cvAbUnit").textContent = units.unit;
   $("cvOrient").textContent = abLandscape ? "▭" : "▯"; $("cvOrient").title = abLandscape ? "Landscape (click for portrait)" : "Portrait (click for landscape)";
@@ -4315,7 +4352,7 @@ $("cvFormat").onchange = () => canvasUI();
 $("cvOrient").onclick = () => { abLandscape = !abLandscape; canvasUI(); };
 $("cvAbAdd").onclick = abNew;
 $("cvUnit").onchange = (e) => { units.unit = e.target.value; if (units.unit === "px") units.scale = 1; canvasUI(); changed(); draw(); dimsPanelRefresh(); };
-$("cvScale").onchange = (e) => { const v = +e.target.value; if (v > 0) units.scale = v; canvasUI(); changed(); draw(); dimsPanelRefresh(); };
+$("cvScale").onchange = (e) => { const v = +e.target.value; if (v > 0) setDrawingScale(v); canvasUI(); changed(); draw(); dimsPanelRefresh(); };
 $("cvGrid").onchange = (e) => {
   if (e.target.value === "model") { /* follow a 3D model's camera: the selected one, else the active layer's, else the topmost */
     let T = null; try { T = m3Target(); } catch {}
@@ -4333,8 +4370,11 @@ $("cvGrid").onchange = (e) => {
 };
 $("cvGridSnap").onchange = (e) => { cgrid.snap = e.target.checked; changed(); };
 $("cvGridAlign").onchange = (e) => { cgrid.align = e.target.checked; changed(); };
-$("cvGridSize").onchange = (e) => { const v = fromU(+e.target.value); if (v > 0) cgrid.size = v; canvasUI(); changed(); draw(); };
-for (const id of ["cvScale", "cvGridSize", "cvAbW", "cvAbH"]) $(id).onkeydown = (e) => e.stopPropagation();
+$("cvGridSize").onchange = (e) => { const v = gridFromU(+e.target.value); if (v > 0) cgrid.size = v; canvasUI(); changed(); draw(); };
+$("cvGridUnit").onchange = (e) => { cgrid.unit = e.target.value; canvasUI(); changed(); draw(); }; /* the same real size, read in another unit */
+$("cvGridSub").onchange = (e) => { const n = Math.round(+e.target.value); if (n >= 1) cgrid.sub = Math.min(n, 100); canvasUI(); changed(); draw(); };
+$("cvGridPreset").onchange = (e) => { if (!e.target.value) return; const [u, v, n] = e.target.value.split("|"); cgrid.unit = u; cgrid.size = gridFromU(+v, u); cgrid.sub = +n; canvasUI(); changed(); draw(); };
+for (const id of ["cvScale", "cvGridSize", "cvGridSub", "cvAbW", "cvAbH"]) $(id).onkeydown = (e) => e.stopPropagation();
 function dimsPanelRefresh() { const b = $("selDims"); if (b) b._key = null; if (typeof dimsPanel === "function") try { dimsPanel(); } catch {} }
 
 // ── PDF: one page per artboard, rendered at the chosen dpi, lossless (Flate) ──
@@ -6534,7 +6574,7 @@ $("selMoveTo").onchange = (e) => {
 // ───────────── layers ─────────────
 function reset() {
   groups = new Map(); activeGroup = null; layerSel = new Set(); layerMulti = false;
-  units = { unit: "mm", scale: 1 }; cgrid = { type: "off", size: 20, snap: true, align: true, vp: null }; artboards = []; paperCol = null; paperTex = null; try { paperUI(); } catch {} dims = []; dimSel = -1; texts = []; textSel = -1; if (textEd) { textEd.el.remove(); textEd = null; } // a new document starts on an unlimited canvas
+  units = { unit: "mm", scale: 1 }; cgrid = gridDefault(); artboards = []; paperCol = null; paperTex = null; try { paperUI(); } catch {} dims = []; dimSel = -1; texts = []; textSel = -1; if (textEd) { textEd.el.remove(); textEd = null; } // a new document starts on an unlimited canvas
   try { canvasUI(); } catch {} // (before the panel code has run at startup: nothing to update)
   guide = null; if ($("guideBar")) guideBar();
   sym = null; if ($("symMode")) symUI();
@@ -11382,7 +11422,7 @@ function rulerScaleTo(d, val) {
 function rulerSetScale(d, text) { // the measured world distance d is really `text` (a length, with or without a unit): the drawing scale (and unit) from it
   const m = String(text).trim().replace(",", ".").match(/^(\d*\.?\d+)\s*(mm|cm|m|in|ft)?$/i); if (!m || !(d > 0)) { toast("Type the real length, e.g. 2 m, 450 mm or 12 ft."); return; }
   const u = (m[2] || (units.unit === "px" ? "mm" : units.unit)).toLowerCase(), real = +m[1] * UNIT_MM[u], paper = d / PX_MM; if (!(real > 0)) return;
-  units.unit = u; units.scale = +(real / paper).toPrecision(6); rulerScaleAsk = false;
+  units.unit = u; setDrawingScale(+(real / paper).toPrecision(6)); rulerScaleAsk = false;
   canvasUI(); changed(); draw(); dimsPanelRefresh(); try { rulerUI(); } catch {}
   toast(`Drawing scale 1 : ${units.scale} — that distance is now ${+m[1]} ${u}. Sizes, the grid and dimensions read in ${u} (Units, in the bottom bar).`);
 }
@@ -18425,7 +18465,7 @@ function serialize(opt = {}) { // opt.tileRefs: paint tiles as references (autos
   if (sym) out.symmetry = sym;
   if (prefs.myPal && prefs.myPal.length) out.palette = prefs.myPal.slice();
   out.units = { ...units }; // always: a new drawing is in mm, one without units (saved before mm became the default) is px
-  if (cgrid.type !== "off" || cgrid.size !== 20) out.grid = JSON.parse(JSON.stringify(cgrid));
+  if (cgrid.type !== "off" || cgrid.unit || cgrid.sub !== 5 || cgrid.size !== gridDefault().size) out.grid = JSON.parse(JSON.stringify(cgrid));
   if (artboards.length) out.artboards = JSON.parse(JSON.stringify(artboards));
   if (paperCol) out.paper = paperCol;
   if (paperTex) out.paperTex = { ...paperTex };
@@ -18447,7 +18487,7 @@ function loadDoc(doc, name) {
   for (const T of doc.textures || []) addTexture(T.id, T.name, T.src);
   units = doc.units && (doc.units.unit in UNIT_MM || doc.units.unit === "px") ? { unit: doc.units.unit, scale: doc.units.scale > 0 ? +doc.units.scale : 1 } : { unit: "px", scale: 1 };
   const G = doc.grid || {};
-  cgrid = { type: ["off", "square", "iso", "p1", "p2", "p3", "axo"].includes(G.type) ? G.type : "off", ax: Array.isArray(G.ax) ? G.ax.map((v) => [+v[0], +v[1]]) : null, o: Array.isArray(G.o) ? [+G.o[0], +G.o[1]] : null, up: Array.isArray(G.up) ? [+G.up[0], +G.up[1]] : null, pp: Array.isArray(G.pp) ? [+G.pp[0], +G.pp[1]] : null, f: G.f > 0 ? +G.f : null, size: G.size > 0 ? +G.size : 20, snap: G.snap !== false, align: G.align !== false, vp: Array.isArray(G.vp) ? G.vp.map((v) => [+v[0], +v[1]]) : null , link: G.link && G.link.layer != null && G.link.img != null ? { layer: G.link.layer, img: G.link.img } : null };
+  cgrid = { type: ["off", "square", "iso", "p1", "p2", "p3", "axo"].includes(G.type) ? G.type : "off", ax: Array.isArray(G.ax) ? G.ax.map((v) => [+v[0], +v[1]]) : null, o: Array.isArray(G.o) ? [+G.o[0], +G.o[1]] : null, up: Array.isArray(G.up) ? [+G.up[0], +G.up[1]] : null, pp: Array.isArray(G.pp) ? [+G.pp[0], +G.pp[1]] : null, f: G.f > 0 ? +G.f : null, size: G.size > 0 ? (G.sub >= 1 ? +G.size : 5 * G.size) : gridDefault().size, sub: G.sub >= 1 ? Math.min(Math.round(G.sub), 100) : 5, unit: ["px", "mm", "cm", "m", "in", "ft"].includes(G.unit) ? G.unit : null, snap: G.snap !== false, align: G.align !== false, vp: Array.isArray(G.vp) ? G.vp.map((v) => [+v[0], +v[1]]) : null , link: G.link && G.link.layer != null && G.link.img != null ? { layer: G.link.layer, img: G.link.img } : null };
   if (vpCount(cgrid.type) && (!cgrid.vp || cgrid.vp.length < vpCount(cgrid.type))) cgrid.vp = defaultVPs(cgrid.type);
   texts = Array.isArray(doc.texts) ? doc.texts.filter((t) => t && typeof t.str === "string" && isFinite(t.x) && isFinite(t.y) && t.size > 0).map((t) => ({ x: +t.x, y: +t.y, str: t.str, font: fontName(String(t.font || "Inter")), size: +t.size, bold: !!t.bold, italic: !!t.italic, align: ["left", "center", "right"].includes(t.align) ? t.align : "left", color: String(t.color || "#1d1d1f"), lh: +t.lh || 1.2, ...(t.layer != null ? { layer: t.layer } : {}) })) : []; textSel = -1; if (textEd) { textEd.el.remove(); textEd = null; }
   for (const t of texts) ensureFont(t.font);

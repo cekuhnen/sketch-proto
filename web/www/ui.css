@@ -563,3 +563,6 @@ body.uiLefty .side { right: auto; left: calc(12px + var(--sal)); }
 #imgMerge:hover { filter: brightness(1.08); }
 #imgMerge:active { filter: brightness(.92); transform: translateY(1px); }
 #imgMerge[hidden] { display: none; }
+
+/* the grid's scale, above the precision bar */
+#gridTag { position: fixed; left: 50%; bottom: calc(68px + var(--sab, 0px)); transform: translateX(-50%); z-index: 4; pointer-events: none; padding: 2px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
