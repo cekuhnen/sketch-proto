@@ -371,10 +371,10 @@ body.uiLefty .status { left: 280px; }
 #sel .selCombRow #selCombScaleRow { flex: 1 1 auto; margin-top: 0; min-width: 0; }
 #sel .selCombRow #selCombScaleRow[hidden] { display: none; }
 /* Shape: corner → corner / from the centre */
-#shapeFromSeg { display: inline-flex; flex: none; border: 0; background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 9px; padding: 2px; gap: 2px; }
-#shapeFromSeg[hidden] { display: none; }
-#shapeFromSeg button { border-radius: 7px; padding: 0 9px; height: 32px; white-space: nowrap; color: var(--muted); background: none; border: 0; font-size: 12.5px; }
-#shapeFromSeg button.on { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+#shapeFromSeg, #pgSideSeg { display: inline-flex; flex: none; border: 0; background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 9px; padding: 2px; gap: 2px; }
+#shapeFromSeg[hidden], #pgSideSeg[hidden] { display: none; }
+#shapeFromSeg button, #pgSideSeg button { border-radius: 7px; padding: 0 9px; height: 32px; white-space: nowrap; color: var(--muted); background: none; border: 0; font-size: 12.5px; }
+#shapeFromSeg button.on, #pgSideSeg button.on { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 #sel .selFairEndsRow { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--muted); }
 #sel .selFairEndsRow select { min-height: 26px; font-size: 12px; }
 /* Simplify: what it makes — a CV curve or points on the line */

@@ -566,20 +566,68 @@ function markerDot(s, b) {
   if (b.ptx) { const gk = b.mg ?? 1; parts.push({ fill: body, alpha: al(Math.min(1, 0.5 * gk)), tex: "mkfleck", color: "paper", comp: "source-over" }, { fill: body, alpha: al(Math.min(1, 0.4 * gk)), tex: "mkspeck" }); }
   return { comp: "multiply", parts, outlines: [body] };
 }
-// A press with the marker's bullet or brush tip that stays put (within 5 screen px) leaves a dot.
-const isMarkerTap = (g) => !!g && g.kind === "pen" && !g.shape && !guideAtDown && !maskEdit && vbrush === "marker" && vecStyled(tool) && (prefs.mkTip === "bullet" || prefs.mkTip === "brush") && (g.far || 0) <= 5;
-function markerDotOf(g) { // → { b, pts }: the dot as it stands now
-  const b = newBrush(), lean = g.tilt || 0, d = g.tdir || [0, 0], r = view.r || 0, co = Math.cos(r), si = Math.sin(r), has = lean > 0 && (d[0] || d[1]);
-  b.dot = [Math.round(performance.now() - g.tDown), g.pen ? +(g.pk ?? g.prs[0]).toFixed(2) : -1, has ? +(1 + 1.2 * lean).toFixed(2) : 1]; delete b.de;
+// Fine liner, ink and pencil dots (b.dot, as the marker's). Ink soaks into the paper while the tip rests: the dot grows,
+// quickly at first, then levels off (a ballpoint doesn't). A pencil only presses a little darker.
+function penDot(s, b) {
+  const [ms, p, el] = b.dot, P = s.pts, z = P.length - 2, cx = (P[0] + P[z]) / 2, cy = (P[1] + P[z + 1]) / 2, l = Math.hypot(P[z] - P[0], P[z + 1] - P[1]) || 1, ux = (P[z] - P[0]) / l, uy = (P[z + 1] - P[1]) / l, seed = (s.id | 0) % 97;
+  const w = s.width, pen = p >= 0, soak = 1 - Math.exp(-ms / 700), al = (v) => +Math.min(1, v).toFixed(4), ek = b.rg ? 2 : paperEdgeK(), wob = b.kind === "pencil" ? 0.03 : 0.008 + 0.018 * ek;
+  const ring = (r) => { const out = [], N = 40; for (let i = 0; i <= N; i++) { const t = 2 * Math.PI * (i % N) / N, q = r * (1 + wob * (0.6 * Math.sin(3 * t + seed) + 0.4 * Math.sin(7 * t + 2.3 * seed))), x = q * el * Math.cos(t), y = q * Math.sin(t); out.push(cx + x * ux - y * uy, cy + x * uy + y * ux); } return out; };
+  if (b.kind === "pencil") {
+    const hard = b.hd === "hard", colr = b.hd === "color", pp = b.pp === "s" || b.pp === "r" ? b.pp : "", wr = Math.max(0, Math.min(1, b.wr || 0)), gb = hard ? "graphiteH" : colr ? "wax" : "graphite", lvT = (k) => gb + "_" + k + (pp ? "~" + pp : "");
+    const side = b.tl ? b.tl[0] : 0, R = w / 2 * (pen ? 0.93 + 0.07 * p : 1) * (1 + 0.7 * wr) * (1 + ((b.sk ?? 3.5) - 1) * side), aL = hard || colr ? 0.3 : 0.36, gain = (hard ? 0.84 : colr ? 0.75 : 1) * (pp === "r" ? 0.88 : 1) * (1 - 0.12 * wr);
+    const dep = Math.min(colr ? 0.7 : 1, gain * (b.pg && pen ? 0.22 + 0.78 * p : 0.75) * (1 + 0.35 * Math.min(1, ms / 400)) * (1 - 0.42 * side) * (1 - 0.22 * wr)), cen = 0.78 * (1 - 0.75 * side) * (1 - 0.4 * wr), parts = [];
+    PG_LV.forEach((h, L) => { const need = 1 - h; if (dep > need) parts.push({ fill: ring(R * Math.min(1, Math.sqrt((1 - need / dep) / cen))), alpha: aL, tex: lvT(L) }); });
+    parts.push({ fill: ring(R * 0.82 * Math.min(1, Math.sqrt(dep / 0.55))), alpha: al(Math.pow(dep, 1.4) * (hard ? 0.2 : colr ? 0.1 : 0.16)) });
+    const outline = ring(R); parts.push({ fill: outline, alpha: al(aL * Math.min(1, dep * 1.2)), tex: lvT(4), burnL: true });
+    return { comp: "darken", parts, outline };
+  }
+  const ink = b.kind === "ink", ball = ink && b.nb === "ball", q = pen ? p : 0.6;
+  const press = !ink ? (b.pl && pen ? 0.7 + 0.45 * p : 1) : ball ? (pen ? 0.9 + 0.12 * p : 1) : b.nb === "flex" ? 0.15 + 0.85 * q : b.pi && pen ? 0.2 + 0.8 * p : 1;
+  const grow = 1 + (ball ? 0.08 : ink ? 0.55 : 0.5) * soak, R = w / 2 * press * grow;
+  if (!ink) return { comp: null, parts: [{ fill: ring(R) }] };
+  const dl = Math.max(0, Math.min(0.9, b.dl || 0)), A = (b.sh ? 0.6 + 0.35 * soak : 1) * (ball ? (pen ? 0.3 + 0.7 * p : 0.85) : 1) * (1 - 0.85 * dl), comp = b.sh || ball || dl > 0 ? "multiply" : null;
+  if (b.nb === "italic") { const na = (b.na ?? 40) * Math.PI / 180, nx = Math.cos(na), ny = -Math.sin(na), h = w / 2, m = Math.max(0.2, w * 0.035) * (1 + 2 * soak), c = (i, j) => [cx + nx * h * i - ny * m * j, cy + ny * h * i + nx * m * j];
+    return { comp, parts: [{ fill: [...c(1, 1), ...c(-1, 1), ...c(-1, -1), ...c(1, -1), ...c(1, 1)], ...(A < 1 ? { alpha: al(A) } : {}) }] }; }
+  const parts = [];
+  if (b.fe && !ball && soak > 0.05) for (const [o, ext, a] of [[0, 0.1, 0.3], [5, 0.2, 0.12]]) { const f = ring(R); for (let i = 0; i < f.length; i += 2) { const j = (i / 2) % 40, k = 1 + ext * soak * (0.2 + 0.8 * hash01(seed * 131 + o + j)); f[i] = cx + (f[i] - cx) * k; f[i + 1] = cy + (f[i + 1] - cy) * k; } parts.push({ fill: f, alpha: al(a * soak * A) }); } // ink creeping into the fibres: a ragged fringe
+  parts.push({ fill: ring(R), ...(A < 1 || b.wi ? { alpha: al(A * (b.wi ? 0.82 : 1)) } : {}) });
+  if (b.wi) parts.push({ fill: [...ring(R), ...ring(R * 0.76).reduceRight((o, v, i, a) => (i & 1 ? (o.push(a[i - 1], v), o) : o), [])], alpha: al(0.55 * A) }); // wet ink: the darker dried rim
+  return { comp, parts };
+}
+// An airbrush dot: the spray keeps coming while the trigger is held, so the paint piles up towards solid and the spot
+// spreads a little. It is sprayed as a stroke a hair long: the same grain, overspray and stencil. ms: how long it sprayed.
+function airDot(s, b, ms, p, base = 0.3) {
+  const { dot, dw, sa, pz, tl, tx, ty, po, ps, fk, sp, ...o } = b, D = Math.max(0.02, Math.min(0.995, b.dens ?? 0.65)), q = p >= 0 ? p : 1;
+  const dens = Math.min(0.995, 1 - Math.pow(1 - D, (base + ms / 700) * (0.3 + 0.7 * q))); // a light press sprays less per second, but still piles up
+  if (p >= 0) o.pr = [p, p]; else delete o.pr;
+  return brushParts({ ...s, width: s.width * (1 + 0.22 * (1 - Math.exp(-ms / 1500))) }, { ...o, dens });
+}
+// A press that stays put (within 5 screen px) leaves a dot: fine liner, ink, airbrush, pencil, and the marker's bullet or brush tip.
+const DOT_BRUSHES = new Set(["line", "ink", "airbrush", "pencil"]);
+const isDotTap = (g) => !!g && g.kind === "pen" && !g.shape && !guideAtDown && !maskEdit && vecStyled(tool) && (DOT_BRUSHES.has(vbrush) || (vbrush === "marker" && (prefs.mkTip === "bullet" || prefs.mkTip === "brush"))) && (g.far || 0) <= 5;
+function dotOf(g) { // → { b, pts }: the dot as it stands now
+  const p = g.pen ? +(g.pk ?? g.prs[0]).toFixed(2) : -1, pr = vbrush !== "marker" && g.pen ? [p, p] : undefined, b = brushRec(pr), lean = vbrush === "ink" || vbrush === "marker" ? g.tilt || 0 : 0, d = g.tdir || [0, 0], r = view.r || 0, co = Math.cos(r), si = Math.sin(r), has = lean > 0 && (d[0] || d[1]);
+  if (pr) b.pr = pr;
+  if (vbrush === "pencil" && g.tilt > 0) { b.tl = [+g.tilt.toFixed(2)]; b.sk = +Math.max(1, pgSideMm() * PX_MM / width).toFixed(3); } // the side of the lead (tilt, or the Side switch): a broad, light patch
+  b.dot = [Math.round(performance.now() - g.tDown), p, has ? +(1 + 1.2 * lean).toFixed(2) : 1]; delete b.de;
   const ux = has ? co * d[0] + si * d[1] : 1, uy = has ? -si * d[0] + co * d[1] : 0, [x, y] = g.pts[0]; /* the lean on screen, turned onto the page */
   return { b, pts: [x - 0.25 * ux, y - 0.25 * uy, x + 0.25 * ux, y + 0.25 * uy] };
 }
-function dotTick(g) { setTimeout(() => { if (live !== g) return; if (isMarkerTap(g)) draw(); if (performance.now() - g.tDown < 2600) dotTick(g); }, 90); } // the ink builds up on screen while the tip rests
+// While the tip rests the screen keeps up: a dot builds up, and so does the spot at the end of a stroke being drawn.
+function dotTick(g) { setTimeout(() => { if (live !== g || g.shape) return; const now = performance.now(); if (isDotTap(g) ? now - g.tDown < 8000 : now - g.tLast > 120 && now - g.tLast < 3000) draw(); dotTick(g); }, 90); }
+// The airbrush's pauses, with the spray that built up before the stroke started moving and where it stopped (u 0 and 1).
+function airPauses(g, pts, ts, wd) {
+  const out = pauseProfile(pts, ts, wd) || [];
+  if (g.tFirst != null) { const a = Math.round(g.tFirst - g.tDown), z = Math.round(performance.now() - g.tLast); if (a > 250) out.unshift([0, a]); if (z > 250) out.push([1, z]); }
+  return out.length ? out : undefined;
+}
 function brushParts(s, b) {
   const w = s.width, P = s.pts, kind = b.kind, pr = b.pr;
   if (kind === "hatch") return hatchParts(P, w, b);
   if (kind === "dash") return dashParts(P, w, b, s.id | 0);
   if (kind === "marker" && b.dot) return markerDot(s, b);
+  if (b.dot && kind === "airbrush") return airDot(s, b, b.dot[0], b.dot[1]);
+  if (b.dot && DOT_BRUSHES.has(kind)) return penDot(s, b);
   const alphaAt = b.po && pr && kind !== "ink" && kind !== "line" ? (u) => 0.15 + 0.85 * profileAt(pr, u) : null; // ink and the fine liner stay solid at any pressure (pressure sets its width; its own kinds — shading ink, dilution, ballpoint — have their own strength)
   const solid = (hw, off, base = 1, extra = {}) => alphaAt ? bandParts(F, hw, off, alphaAt, base, extra) : [{ fill: ribbon(F, hw, off), ...(base < 1 ? { alpha: base } : {}), ...extra }];
   const F = brushFrame(P, Math.max(s.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)))); // s.lh: the stroke in progress, sampled more coarsely
@@ -593,7 +641,11 @@ function brushParts(s, b) {
     // dry end (b.de: the share of the stroke that fades, 0.1 … 0.9): the body stops at sample kT; from there it splits
     // into streaks that thin, pale and stop at different lengths (below). uT: where that is (2: no dry end)
     let kT = 0; if (b.de > 0 && !F.closed && !blender && F.n > 4) { const at = 1 - Math.min(0.9, b.de); kT = 1; while (kT < F.n - 3 && F.U[kT] < at) kT++; }
-    const uT = kT ? F.U[kT] : 2, body = (f) => (kT ? (u) => (u < uT ? f(u) : 0) : f);
+    // speed streaks (b.spk: how readily, 0.1 … 1; with b.sa, the speed along the stroke): where the pen went fast the nib
+    // can't wet the whole width and the body breaks up into streaks; slowing down it fills in again. brk: 0 whole … 1
+    const uT = kT ? F.U[kT] : 2, skOn = b.spk > 0 && !!b.sa && !blender && F.n > 4, skT = 0.85 - 0.7 * Math.min(1, b.spk || 0);
+    const brk = (u) => (skOn ? Math.max(0, Math.min(1, ((1 - profileAt(b.sa, u)) / 0.55 - skT) / 0.45)) : 0);
+    const split = (u) => u >= uT || brk(u) > 0.02, lanesOn = kT > 0 || (skOn && F.U.some(split)), body = (f) => (lanesOn ? (u) => (split(u) ? 0 : f(u)) : f); // split: drawn as lanes there
     const fkS0 = b.sa ? 1 - Math.max(0, Math.min(1, (profileAt(b.sa, 0) - 0.45) / 0.55)) : 0, fkE0 = b.sa ? 1 - Math.max(0, Math.min(1, (profileAt(b.sa, 1) - 0.45) / 0.55)) : 0;
     const pool = (u) => F.closed ? 1 : 1 + 0.6 * Math.min(1, dw[0] / 400) * Math.exp(-Math.pow(u * Lw / (0.5 * w), 2)) + 0.6 * Math.min(1, dw[1] / 400) * Math.exp(-Math.pow((1 - u) * Lw / (0.5 * w), 2)); // resting soaks a darker spot
     // the full, wet nib leaves a little more ink where it first touches (and a little where it lifts): a soft spot at the ends (not on a flick)
@@ -680,7 +732,7 @@ function brushParts(s, b) {
     // paper grain (b.ptx): flecks where the paper's hollows took no ink (paper colour laid over) and darker ones where it
     // pooled; b.mg: how strong (1 = 100 %, 0.1 … 2); c0, c1, fn as strip
     const gk = b.mg ?? 1, grainOn = (c0, c1, fn) => { const a = (u) => Math.round(Math.min(1, fn(u) / 0.6) * 8) / 8; return [...strip(c0, c1, m, a, Math.min(1, 0.5 * gk), { tex: "mkfleck", color: "paper", comp: "source-over" }), ...strip(c0, c1, m, a, Math.min(1, 0.4 * gk), { tex: "mkspeck" })]; };
-    const outlines = strip(-1, 1, m, body(() => 1), 1).map((q) => q.fill); // the body's outline (in pieces), for wet blending between strokes
+    const outlines = strip(-1, 1, m, kT ? (u) => (u < uT ? 1 : 0) : () => 1, 1).map((q) => q.fill); // the body's outline (in pieces), for wet blending between strokes
     if (blender) { // colourless blender: it lifts the ink it goes over — paper colour laid on softly, with a feathered edge
       const lf = (u) => Math.min(0.85, 0.5 * aP(u) / 0.62 * spd(u));
       const parts = [...strip(-1, 1, m, lf, 0.55, { color: "paper" }), ...strip(-1.18, -0.8, m * 2, lf, 0.18, { color: "paper" }), ...strip(0.8, 1.18, m * 2, lf, 0.18, { color: "paper" })];
@@ -730,15 +782,17 @@ function brushParts(s, b) {
         const vF = (u) => { const v = 0.5 + 0.5 * noise1(seed + 440 + i, u * Lw / Math.max(w, 1) * f1); return v < 0.4 ? 0 : aFn(u) * Math.min(1, fq(u)) * Math.min(1, (v - 0.4) / 0.25); };
         parts.push(...strip(c - t, c + t, 0.05, body(qz(vF, 8)), 0.3)); }
     }
-    if (kT) { // the dry end: lanes side by side, as wide as the nib where they leave the body, unevenly wide; each thins
-      // from its own point on (white gaps open between them), pales and stops at its own length
+    if (lanesOn) { // speed streaks and the dry end: lanes side by side, together as wide as the nib, unevenly wide.
+      // Fast: each narrows by its own amount, changing along the stroke. Dry end: each thins from its own point on
+      // (white gaps open between them), pales and stops at its own length
       const N = Math.max(5, Math.min(18, Math.round(w / PX_MM / 0.55))), rnd = (i, o) => { const v = Math.sin((seed * 31 + i * 127 + o) * 12.9898) * 43758.5453; return v - Math.floor(v); }; // the same every redraw
       const edge = [-1]; for (let i = 1; i < N; i++) edge.push(-1 + 2 * (i + 0.7 * (rnd(i, 800) - 0.5)) / N); edge.push(1);
       const sm = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }, tOf = (u) => Math.max(0, (u - uT) / Math.max(1e-6, 1 - uT));
       for (let i = 0; i < N; i++) {
         const end = i === (seed % N) ? 1 : 0.45 + 0.55 * rnd(i, 840), from = 0.25 * end * rnd(i, 880), mid = (edge[i] + edge[i + 1]) / 2, half = (edge[i + 1] - edge[i]) / 2;
-        const wide = (k) => { const t = tOf(F.U[k]); const p = Math.max(0, Math.min(1, (t - from) / Math.max(0.05, end - from))); return half * (1 - 0.3 * sm(t / 0.4) * rnd(i, 920)) * (1 - p * p); };
-        const al = (u) => { const t = tOf(u); return u < uT || t >= end ? 0 : Math.round(aFn(u) * (1 - 0.6 * sm(t / end) * (0.5 + 0.5 * rnd(i, 960))) * 24) / 24; };
+        const gap = (u) => { const x = brk(u); return x ? Math.max(0, Math.min(1, x * (0.15 + 0.9 * rnd(i, 1000) + 0.9 * noise1(seed + 1100 + i, u * Lw / Math.max(w, 1) * 0.6)))) : 0; }; // how much of this lane the speed takes
+        const wide = (k) => { const u = F.U[k], t = tOf(u), p = Math.max(0, Math.min(1, (t - from) / Math.max(0.05, end - from))); return half * (1 - gap(u)) * (1 - 0.3 * sm(t / 0.4) * rnd(i, 920)) * (u < uT ? 1 : 1 - p * p); };
+        const al = (u) => { const t = tOf(u); return !split(u) || (u >= uT && t >= end) ? 0 : Math.round(aFn(u) * (u < uT ? 1 : 1 - 0.6 * sm(t / end) * (0.5 + 0.5 * rnd(i, 960))) * 24) / 24; };
         const lane = [(k) => mid - wide(k), (k) => mid + wide(k)];
         parts.push(...strip(lane[0], lane[1], m, al, 1, { wash: true, ...(tipC ? { colorAt: tipC } : {}) }));
         if (b.ptx) parts.push(...grainOn(lane[0], lane[1], al));
@@ -896,13 +950,13 @@ function brushParts(s, b) {
     const fastE = F.closed ? 0 : 1 - spdN(1), fastS = F.closed ? 0 : 1 - spdN(0); // a flick at the end / start
     const rest = (u) => (F.closed ? 0 : Math.min(1, dwr[0] / 400) * Math.exp(-Math.pow(u * F.L / (0.5 * w), 2)) + Math.min(1, dwr[1] / 400) * Math.exp(-Math.pow((1 - u) * F.L / (0.5 * w), 2)));
     // tilt (b.tl, with an Apple Pencil): leaning the pencil over shades with the side of the lead — a broad stroke (up to
-    // ~3.5× as wide) that lays a lighter, even tone: only the tops of the paper grain take graphite, so the grain shows,
+    // b.sk times the lead's width: the side width set at the time; older strokes 3.5×) that lays a lighter, even tone: only the tops of the paper grain take graphite, so the grain shows,
     // and there's no pressed-in core; the edges are soft
     const tlt = b.tl ? (u) => profileAt(b.tl, u) : () => 0;
     // width: the lead's diameter. Pressure hardly widens a pencil line — it darkens it (below); a quick flick narrows a
     // little where only the tip still touches; tilting lays the side of the lead (wider); a blunt lead draws wider
     const flickW = (u) => { if (F.closed) return 1; const tE = Math.min(1, (1 - u) * F.L / ((2.5 + 5 * fastE) * w)), tS = Math.min(1, u * F.L / ((2.5 + 3 * fastS) * w)); return Math.min(1 - 0.15 * fastS * (1 - Math.sqrt(tS)), 1 - 0.3 * fastE * (1 - Math.sqrt(tE))); };
-    for (let k = 0; k < F.n; k++) { const u = F.U[k], d = u * F.L / Math.max(w, 1); hw[k] = w / 2 * (0.93 + 0.07 * p(u)) * flickW(u) * (1 + 0.05 * noise1(seed + 5, d * 0.7)) * (1 + 2.5 * tlt(u)) * (1 + 0.7 * wr); }
+    for (let k = 0; k < F.n; k++) { const u = F.U[k], d = u * F.L / Math.max(w, 1); hw[k] = w / 2 * (0.93 + 0.07 * p(u)) * flickW(u) * (1 + 0.05 * noise1(seed + 5, d * 0.7)) * (1 + ((b.sk ?? 3.5) - 1) * tlt(u)) * (1 + 0.7 * wr); }
     const fade = (u) => (F.closed ? 1 : Math.min(1, 0.35 + 0.65 * Math.min(1, (1 - u) * F.L / ((1 + 4 * fastE) * w)) ** (fastE > 0.3 ? 0.7 : 0.25)) * (1 - 0.35 * fastS * Math.max(0, 1 - u * F.L / (2 * w)))); // a flick's tail (and a quick start) runs faint
     const dark0 = b.pg && pr ? (u) => 0.22 + 0.78 * p(u) : alphaAt || (() => 0.75);
     const dark = (u) => Math.min(1, dark0(u) * (0.55 + 0.45 * spdN(u)) * fade(u) * (1 + 0.35 * rest(u)) * (1 - 0.42 * tlt(u)) * (1 - 0.22 * wr));
@@ -979,7 +1033,7 @@ function brushParts(s, b) {
     const fkE = b.fk && !F.closed && b.sa && !(dw[1] > 60) ? Math.max(0, (0.8 - sN(1)) / 0.8) : 0, fkS = b.fk && !F.closed && b.sa && !(dw[0] > 60) ? 0.6 * Math.max(0, (0.8 - sN(0)) / 0.8) : 0;
     const tE = w * (0.6 + 3.4 * fkE), tS = w * (0.5 + 1.5 * fkS);
     const flick = (u) => (1 - fkE * 0.97 * (1 - ease(Math.min(1, (1 - u) * L / tE)))) * (1 - fkS * 0.9 * (1 - ease(Math.min(1, u * L / tS))));
-    const PZ = Array.isArray(b.pz) && !F.closed ? b.pz : [], pzK = (u) => { let q = 0; for (const [uz, ms] of PZ) q += Math.min(1, ms / 800) * Math.exp(-Math.pow((u - uz) * L / (0.4 * w), 2)); return Math.min(1.5, q); };
+    const PZ = Array.isArray(b.pz) && !F.closed ? b.pz : [], pzK = (u) => { let q = 0; for (const [uz, ms] of PZ) if (uz > 0 && uz < 1) q += Math.min(1, ms / 800) * Math.exp(-Math.pow((u - uz) * L / (0.4 * w), 2)); return Math.min(1.5, q); };
     // pressure as distance (b.pd): a firm press holds the nozzle close — a small, dense, sharper spot; a light touch far
     // away — a wide, soft, faint mist. (Otherwise pressure sets the strength, and the width a little.)
     const pd = b.pd && pr, pp = (u) => profileAt(pr, u);
@@ -1020,6 +1074,9 @@ function brushParts(s, b) {
       for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]]) { const ho = hR.map((v, k) => v * (1 + (fr - 1) * far(F.U[k])));
         parts.push(...bandParts(F, ho, null, (u) => Math.min(1, str[Math.round(u * (F.n - 1))] * (0.6 + 0.4 * far(u))), Math.min(1, al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); } }
     for (const [uz, ms] of PZ) { // a pause: a round spot that builds up past the stroke's own strength, towards solid paint
+      if (uz <= 0 || uz >= 1) { // before the stroke moved off / where it stopped: the same build-up as a dot
+        const k = uz <= 0 ? 0 : F.n - 1, x = F.X[k], y = F.Y[k];
+        parts.push(...airDot({ ...s, pts: [x - 0.25, y, x + 0.25, y] }, b, ms - 250, pr ? profileAt(pr, uz) : -1, 0).parts); continue; }
       const kz = Math.min(1, ms / 800); if (kz < 0.08) continue;
       let k = 0; while (k < F.n - 1 && F.U[k] < uz) k++;
       const Rs = hR[k] * (0.55 + 0.35 * kz), sd = Math.min(0.9, 0.6 * kz * (pd ? 0.3 + 0.7 * pp(uz) : pAt(uz))), sk = softK[k], NS = 14, cs = (j) => sd * Math.pow(j / NS, 1.5);
@@ -1303,7 +1360,7 @@ function lightAdjust(g, s, b) {
   return { ...g, comp: null, parts: g.parts.map(keep) };
 }
 function partsOf(s, b, cp) {
-  const key = `${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
+  const key = `${b.spk || 0}|${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.sk ?? ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
   let e = brushCache.get(s);
   if (!e || e.key !== key) { let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); } // the stroke's opacity (b.op) scales every piece
   return e.g;
@@ -1585,7 +1642,7 @@ function curveDense(P, h = 0.4) { // points on the uniform Catmull-Rom through P
 const curvesOf = (layer, sc) => sc === EMPTY ? new Map() : (sc.cps ||= controlPoints(layer)); // per scene (rebuilt on every refresh)
 // Drawn as brush pieces (any brush but the fine liner, which is a plain stroke unless pressure sets its opacity).
 // A plain stroke can still have an opacity of its own (b.op): drawn with that alpha.
-const brushDrawn = (b) => !!(b && BRUSHES[b.kind] && (b.kind !== "line" || b.te || (b.pl && b.pr) || (b.dw && (b.dw[0] > 120 || b.dw[1] > 120)) || paperEdgeK() > 0)); // a fine liner: pieces only for its options, a rest's ink dot, or the edge on textured paper
+const brushDrawn = (b) => !!(b && BRUSHES[b.kind] && (b.kind !== "line" || b.dot || b.te || (b.pl && b.pr) || (b.dw && (b.dw[0] > 120 || b.dw[1] > 120)) || paperEdgeK() > 0)); // a fine liner: pieces only for its options, a rest's ink dot, or the edge on textured paper
 const plainOp = (b) => (b && b.op != null && b.op < 1 ? b.op : 1);
 const LINE_B = { kind: "line" }; // a plain line drawn as fine-liner pieces (on textured paper: its edge)
 function drawStrokeAs(c, s, b, cp, wc) {
@@ -1912,8 +1969,10 @@ function renderLayers(c, R, withLive, list = layers, inGroup = false) {
 // Redraws are batched: draw() asks for one at the next screen frame, however many pointer events
 // arrive before it (an Apple Pencil sends up to 240 a second). drawNow() renders at once.
 function liveStroke() { // the Pen / Line stroke in progress → { ps, lb }
-  if (isMarkerTap(live) && performance.now() - live.tDown > 120) { const D = markerDotOf(live); return { ps: { id: 0, pts: D.pts, color: ink, width }, lb: D.b }; } // a resting marker tip: the dot so far
-  let lb = newBrush(live.kind === "pen" ? pressureProfile(live.pts, live.prs) : undefined, live.kind === "pen" ? speedProfile(live.pts, live.ts) : undefined, undefined, live.kind === "pen" ? tiltProfile(live.pts, live.tls) : undefined, live.kind === "pen" ? tiltDirProfile(live.pts, live.tds) : undefined);
+  if (isDotTap(live) && performance.now() - live.tDown > 120) { const D = dotOf(live); return { ps: { id: 0, pts: D.pts, color: ink, width }, lb: D.b }; } // a resting tip: the dot so far
+  const now = performance.now(), rest = live.kind === "pen" && live.tFirst != null && DOT_BRUSHES.has(vbrush) ? [live.tFirst - live.tDown, now - live.tLast] : undefined; // resting shows while drawing
+  let lb = newBrush(live.kind === "pen" ? pressureProfile(live.pts, live.prs) : undefined, live.kind === "pen" ? speedProfile(live.pts, live.ts) : undefined, rest, live.kind === "pen" ? sideTl(live) || tiltProfile(live.pts, live.tls) : undefined, live.kind === "pen" ? tiltDirProfile(live.pts, live.tds) : undefined);
+  if (lb && lb.kind === "airbrush" && live.kind === "pen") { const pz = airPauses(live, live.pts, live.ts, width); if (pz) lb.pz = pz; }
   if (lb && lb.kind === "dash" && lb.fl) { lb = { ...lb }; delete lb.fl; } // dashed, fit to length: the preview keeps the plain spacing (fitting re-spaces every dash as the line grows, and only the part near the pen is drawn again each frame: a jumble); it's fitted on lift
   const flat = live.kind === "pen" && live.pred ? [...live.pts.flat(), ...live.pred.flat()] : live.pts.flat(), ps = { id: 0, pts: live.kind === "pen" && flat.length >= 6 ? catmullDense(flat, 4) : flat, color: ink, width, lh: 0.75 / view.s }; // the pen previews the smooth curve it will become; lh: the brush outline sampled no finer than ~¾ screen px while drawing (the stroke is rebuilt every frame)
   return { ps, lb };
@@ -1927,7 +1986,7 @@ function liveDirty(prev, S, R) {
   const kd = S.lb && S.lb.kind; if (kd === "watercolor" || kd === "smudge" || (kd === "marker" && S.lb.dr)) return null; // paint that runs out along the whole stroke: it all changes as it grows
   const A = prev.ps.pts, B = S.ps.pts, w = S.ps.width, n = Math.min(A.length, B.length);
   let i = 0; while (i < n && A[i] === B[i]) i++; i -= i & 1;
-  const back = Math.max(8 * w, 40 / view.s), pad = 3 * w + 4 / view.s, box = [Infinity, Infinity, -Infinity, -Infinity];
+  const back = Math.max(8 * w, 40 / view.s), pad = Math.max(3, 1.1 * (S.lb?.sk || 0), 1.1 * (prev.lb?.sk || 0)) * w + 4 / view.s, box = [Infinity, Infinity, -Infinity, -Infinity];
   const run = (P) => { let k = Math.min(i, P.length - 2), d = 0; while (k > 0 && d < back) { d += Math.hypot(P[k] - P[k - 2], P[k + 1] - P[k - 1]); k -= 2; }
     for (; k < P.length; k += 2) { const x = P[k], y = P[k + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; } };
   run(A); run(B); if (!(box[2] >= box[0])) return [0, 0, 0, 0];
@@ -2650,7 +2709,7 @@ const cvDown = (e) => {
   switch (tool) {
     case "pen": {
       const gs = !guideAtDown && gridSnapPt(wx, wy, e); // start on a grid point
-      live = { kind: "pen", pts: [gs ? [gs.x, gs.y] : [wx, wy]], prs: [pressureOf(e)], tls: [tiltOf(e)], tilt: tiltOf(e), tds: [tiltDirOf(e)], tdir: tiltDirOf(e), ts: [performance.now()], tDown: performance.now(), tFirst: null, tLast: performance.now(), lastRaw: [wx, wy], noGrid: e.ctrlKey || e.metaKey, snapOK: snapOn(e) && !gs, T: snapOn(e) && !gs ? snapTargets() : null, pen: e.pointerType === "pen", down: [e.clientX, e.clientY], far: 0 }; armHold(live, e); if (vbrush === "marker") dotTick(live); break;
+      live = { kind: "pen", pts: [gs ? [gs.x, gs.y] : [wx, wy]], prs: [pressureOf(e)], tls: [tiltOf(e)], tilt: tiltOf(e), tds: [tiltDirOf(e)], tdir: tiltDirOf(e), ts: [performance.now()], tDown: performance.now(), tFirst: null, tLast: performance.now(), lastRaw: [wx, wy], noGrid: e.ctrlKey || e.metaKey, snapOK: snapOn(e) && !gs, T: snapOn(e) && !gs ? snapTargets() : null, pen: e.pointerType === "pen", down: [e.clientX, e.clientY], far: 0 }; armHold(live, e); if (vbrush === "marker" || DOT_BRUSHES.has(vbrush)) dotTick(live); break;
     }
     case "line": { trackPts.length = 0; const T = snapTargets(), q = snapAt(T, wx, wy, e), A = [q.x, q.y]; live = { kind: "line", pts: [[q.x, q.y], [q.x, q.y]], T, hit: q, smartA: A, smartCtx: { A, dirs: startDirections(T, A, q) } }; break; }
     case "shape": if (shapeMode === "polygon") polygonDown(e, wx, wy); else shapeDown(e, wx, wy); break;
@@ -3417,9 +3476,9 @@ function endGesture(e) {
   if (g.kind === "pxpick") { if (!g.shift || !g.cand) clearSel(); pxSel = g.cand; placeGrpUI(); pxModeUI(); selPanel(); draw(); return; } // Select on a paint layer: a tap picks the image (or the layer's paint) under it
   if (g.kind === "pen" && g.shape) {
     commitHoldShape(g);
-  } else if (isMarkerTap(g)) {
+  } else if (isDotTap(g)) {
     if (!(e && e.type === "pointercancel")) { /* a cancelled touch (a palm) leaves nothing */
-      const { b, pts } = markerDotOf(g);
+      const { b, pts } = dotOf(g);
       if (symActive()) { const all = symStrokes({ id: 0, color: ink, width, smooth: false, pts, brush: b }); geomEdit(`dot ×${all.length} (symmetry)`, active, [], all, false); }
       else { const id = edit("add dot", () => withF64(pts, (p) => { const id = W.fc_add_stroke(p, 2, 0, rgbOf(ink), width) >>> 0; brushesOf(cur()).set(id, b); return id; })); push({ t: "stroke", layer: active, id }); }
     }
@@ -3429,7 +3488,7 @@ function endGesture(e) {
       if (q && Math.abs((q.x - L.A[0]) * L.d[1] - (q.y - L.A[1]) * L.d[0]) < 1e-6 * (1 + Math.abs(q.x) + Math.abs(q.y))) g.pts[g.pts.length - 1] = [q.x, q.y];
       timing.op = `pen along ${L.label}`;
     }
-    const sv = speedProfile(g.pts, g.ts), tl = tiltProfile(g.pts, g.tls), td = tiltDirProfile(g.pts, g.tds), pz = vbrush === "airbrush" ? pauseProfile(g.pts, g.ts, width) : undefined; // before smoothing: it resamples the points
+    const sv = speedProfile(g.pts, g.ts), tl = tiltProfile(g.pts, g.tls), td = tiltDirProfile(g.pts, g.tds), pz = vbrush === "airbrush" ? airPauses(g, g.pts, g.ts, width) : undefined; // before smoothing: it resamples the points
     smoothPenSamples(g);
     penSnapEnds(g);
     const b = newBrush(pressureProfile(g.pts, g.prs), sv, g.tDown != null ? [Math.max(0, (g.tFirst ?? g.tDown) - g.tDown), Math.max(0, performance.now() - g.tLast)] : undefined, tl, td);
@@ -5720,6 +5779,8 @@ const LOOK = {
     LK.flag("inkSheen", "sn"), LK.flag("inkFeather", "fe"), LK.flag("inkRough", "rg")],
   marker: [{ ...LK.pick("mkTip", "nt", "chisel"), set: (b, v) => ({ ...LK.pick("mkTip", "nt", "chisel").set(b, v), tw: true }) }, { c: "mkMode", t: "sel", get: (b) => b.mm || "timed", set: (b, v) => (v === "timed" ? { ...omitK(b, "mm"), t0: b.t0 || Date.now() } : { ...b, mm: v }) },
     LK.pick("mkPaper", "mp", "sketch"), LK.flag("mkDry", "dr"), LK.flag("mkBlend", "cb"), LK.flag("mkDirty", "dt"),
+    { c: "mkSpeed", t: "chk", get: (b) => b.spk > 0, set: (b, v) => (v ? { ...b, spk: b.spk || (prefs.mkSpeedAmt ?? 50) / 100 } : omitK(b, "spk")) },
+    { c: "mkSpeedAmt", t: "rng", show: (b) => b.spk > 0, get: (b) => Math.round((b.spk || 0.5) * 100), set: (b, v) => ({ ...b, spk: v / 100 }) },
     { c: "mkFine", t: "chk", get: (b) => !b.ns, set: (b, v) => (v ? omitK(b, "ns") : { ...b, ns: true }) }, LK.flag("mkTex", "ptx"),
     { c: "mkGrain", t: "rng", show: (b) => !!b.ptx, get: (b) => Math.round((b.mg ?? 1) * 100), set: (b, v) => (v === 100 ? omitK(b, "mg") : { ...b, mg: v / 100 }) },
     { c: "mkDryEnd", t: "chk", get: (b) => b.de > 0, set: (b, v) => (v ? { ...b, de: b.de || (prefs.mkFadeLen ?? 35) / 100 } : omitK(b, "de")) },
@@ -5774,8 +5835,8 @@ function syncAirUI() {
   $("bleedLbl").hidden = $("wcSepLbl").hidden = !(vec && vbrush === "watercolor"); $("wcModeLbl").hidden = $("wcPaperLbl").hidden = $("wcLiftLbl").hidden = $("wcChargeLbl").hidden = $("wcSaltLbl").hidden = $("wcDryLbl").hidden = $("wcBloomLbl").hidden = !(vec && vbrush === "watercolor"); $("dashLbl").hidden = !(vec && vbrush === "dash"); $("hatchLbl").hidden = !(vec && vbrush === "hatch");
   // the pressure→… options only for Pen: Line, Shape and Blend strokes carry no pressure
   $("bleedPressLbl").hidden = $("wcRimLbl").hidden = $("wcGranLbl").hidden = !(pen && vbrush === "watercolor");
-  $("pgLbl").hidden = $("pgTiltLbl").hidden = !(pen && vbrush === "pencil"); $("pgHardLbl").hidden = $("pgPaperLbl").hidden = $("pgWearLbl").hidden = $("pgSharpen").hidden = !(vec && vbrush === "pencil"); pgWearUI();
-  $("mkLbl").hidden = $("mkEdgeLbl").hidden = $("mkStreakLbl").hidden = !(pen && vbrush === "marker"); $("mkNibLbl").hidden = !(vec && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); $("mkTipLbl").hidden = $("mkModeLbl").hidden = $("mkDryLbl").hidden = $("mkBlendLbl").hidden = $("mkPaperLbl").hidden = $("mkDirtyLbl").hidden = $("mkTexLbl").hidden = $("mkDryEndLbl").hidden = !(vec && vbrush === "marker"); $("mkFadeLenLbl").hidden = !(vec && vbrush === "marker" && prefs.mkDryEnd === true); $("mkGrainLbl").hidden = !(vec && vbrush === "marker" && prefs.mkTex === true); $("mkFineLbl").hidden = !(vec && vbrush === "marker"); if (prefs.mkFine !== true) $("mkStreakLbl").hidden = true; $("mkFollowLbl").hidden = !(pen && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); try { nibIcon(); } catch {}
+  $("pgLbl").hidden = $("pgTiltLbl").hidden = $("pgSideSeg").hidden = $("pgSideWLbl").hidden = !(pen && vbrush === "pencil"); $("pgHardLbl").hidden = $("pgPaperLbl").hidden = $("pgWearLbl").hidden = $("pgSharpen").hidden = !(vec && vbrush === "pencil"); pgWearUI();
+  $("mkLbl").hidden = $("mkEdgeLbl").hidden = $("mkStreakLbl").hidden = !(pen && vbrush === "marker"); $("mkNibLbl").hidden = !(vec && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); $("mkTipLbl").hidden = $("mkModeLbl").hidden = $("mkDryLbl").hidden = $("mkBlendLbl").hidden = $("mkPaperLbl").hidden = $("mkDirtyLbl").hidden = $("mkTexLbl").hidden = $("mkDryEndLbl").hidden = !(vec && vbrush === "marker"); $("mkFadeLenLbl").hidden = !(vec && vbrush === "marker" && prefs.mkDryEnd === true); $("mkGrainLbl").hidden = !(vec && vbrush === "marker" && prefs.mkTex === true); $("mkFineLbl").hidden = $("mkSpeedLbl").hidden = !(vec && vbrush === "marker"); $("mkSpeedAmtLbl").hidden = !(vec && vbrush === "marker" && prefs.mkSpeed === true); if (prefs.mkFine !== true) $("mkStreakLbl").hidden = true; $("mkFollowLbl").hidden = !(pen && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); try { nibIcon(); } catch {}
   $("inkLbl").hidden = $("inkTiltLbl").hidden = !(pen && vbrush === "ink"); $("inkRimLbl").hidden = $("inkNibLbl").hidden = $("inkFeatherLbl").hidden = $("inkRoughLbl").hidden = !(vec && vbrush === "ink"); $("inkShadeLbl").hidden = $("inkDilLbl").hidden = $("inkSheenLbl").hidden = !(vec && vbrush === "ink"); $("inkAngLbl").hidden = !(vec && vbrush === "ink" && prefs.inkNib === "italic"); $("inkSpeedLbl").hidden = !(pen && vbrush === "ink");
   $("psSoftLbl").hidden = $("psDensLbl").hidden = $("psGrainLbl").hidden = $("psStreakLbl").hidden = !(vec && vbrush === "pastel"); $("psPressLbl").hidden = !(pen && vbrush === "pastel");
   $("airLbl").hidden = !(vec && (vbrush === "airbrush" || sm)); $("koLbl").hidden = !(vec && vbrush === "knockout"); $("airSoftLbl").hidden = sm; $("airPressLbl").hidden = !pen; $("airSpkLbl").hidden = $("airSpitLbl").hidden = $("airGrainLbl").hidden = $("airPaintLbl").hidden = !(vec && vbrush === "airbrush"); $("airStencil").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel")); $("airSideLbl").hidden = $("airEdgeLbl").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel") && airStencil); $("airPModeLbl").hidden = $("airTiltLbl").hidden = !(pen && vbrush === "airbrush"); $("bSoftLbl").hidden = tool !== "airbrush";
@@ -5816,6 +5877,9 @@ $("mkDry").checked = prefs.mkDry === true; $("mkDry").onchange = (e) => { prefs.
 $("mkDryEnd").checked = prefs.mkDryEnd === true; $("mkDryEnd").onchange = (e) => { prefs.mkDryEnd = e.target.checked; savePrefs(); setTool(tool); };
 $("mkFadeLen").value = prefs.mkFadeLen ?? 35; $("mkFadeLenOut").textContent = $("mkFadeLen").value + "%";
 $("mkFadeLen").oninput = (e) => { prefs.mkFadeLen = +e.target.value; $("mkFadeLenOut").textContent = e.target.value + "%"; savePrefs(); };
+$("mkSpeed").checked = prefs.mkSpeed === true; $("mkSpeed").onchange = (e) => { prefs.mkSpeed = e.target.checked; savePrefs(); setTool(tool); };
+$("mkSpeedAmt").value = prefs.mkSpeedAmt ?? 50; $("mkSpeedAmtOut").textContent = $("mkSpeedAmt").value + "%";
+$("mkSpeedAmt").oninput = (e) => { prefs.mkSpeedAmt = +e.target.value; $("mkSpeedAmtOut").textContent = e.target.value + "%"; savePrefs(); };
 $("mkFine").checked = prefs.mkFine === true; $("mkFine").onchange = (e) => { prefs.mkFine = e.target.checked; savePrefs(); setTool(tool); };
 $("mkBlend").checked = prefs.mkBlend === true; $("mkBlend").onchange = (e) => { prefs.mkBlend = e.target.checked; savePrefs(); };
 function nibIcon() { const c = $("mkNibIcon").getContext("2d"), a = -(prefs.mkNib ?? 70) * Math.PI / 180; c.clearRect(0, 0, 22, 22); c.save(); c.translate(11, 11); c.rotate(a); c.fillStyle = getComputedStyle(document.body).color || "#1d1d1f"; c.fillRect(-9, -2.2, 18, 4.4); c.restore(); }
@@ -5836,6 +5900,14 @@ $("mkPress").onchange = (e) => { prefs.mkPress = e.target.checked; savePrefs(); 
 $("pgPress").checked = prefs.pgPress !== false;
 $("pgPress").onchange = (e) => { prefs.pgPress = e.target.checked; savePrefs(); };
 $("pgTilt").checked = prefs.pgTilt !== false; $("pgTilt").onchange = (e) => { prefs.pgTilt = e.target.checked; savePrefs(); };
+// Tip | Side (mouse and finger have no tilt) and how wide the side of the lead shades, in mm on paper
+function pgSideMm() { const v = +prefs.pgSideW; return v >= 1 && v <= 30 ? v : 6; }
+function pgSideUI() { for (const q of $("pgSideSeg").children) { const on = (q.dataset.s === "side") === (prefs.pgSide === true); q.classList.toggle("on", on); q.setAttribute("aria-pressed", on); } $("pgSideW").value = pgSideMm(); }
+function setPgSide(side) { prefs.pgSide = side; savePrefs(); pgSideUI(); }
+$("pgSideSeg").addEventListener("pointerdown", (ev) => ev.preventDefault()); $("pgSideSeg").onclick = (e) => { const q = e.target.closest("button[data-s]"); if (q) setPgSide(q.dataset.s === "side"); };
+$("pgSideW").onchange = (e) => { const v = +e.target.value; if (v > 0) prefs.pgSideW = Math.max(1, Math.min(30, v)); savePrefs(); pgSideUI(); };
+addEventListener("keydown", (e) => { if (!e.shiftKey || e.key.toLowerCase() !== "p" || tool !== "pen" || vbrush !== "pencil" || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; e.preventDefault(); e.stopImmediatePropagation(); setPgSide(prefs.pgSide !== true); toast(prefs.pgSide ? `Pencil: side of the lead (${pgSideMm()} mm)` : "Pencil: tip"); }, true); // Shift+P
+pgSideUI();
 $("pgHard").value = prefs.pgHard === "hard" || prefs.pgHard === "color" ? prefs.pgHard : "soft"; $("pgHard").onchange = (e) => { prefs.pgHard = e.target.value; savePrefs(); };
 $("pgPaper").value = prefs.pgPaper === "s" || prefs.pgPaper === "r" ? prefs.pgPaper : "m"; $("pgPaper").onchange = (e) => { prefs.pgPaper = e.target.value; savePrefs(); };
 $("pgWear").checked = prefs.pgWear !== false; $("pgWear").onchange = (e) => { prefs.pgWear = e.target.checked; savePrefs(); pgWearUI(); };
@@ -6050,7 +6122,7 @@ function brushRec(pr) {
   if (vbrush === "marker" && pr && prefs.mkEdge !== false) b.pw = true;
   if (vbrush === "marker" && pr && prefs.mkStreak !== false) b.pt = true;
   if (vbrush === "marker") { b.fk = true; if (prefs.mkPaper === "marker" || prefs.mkPaper === "absorbent") b.mp = prefs.mkPaper; if (prefs.mkDirty === true) b.dt = true; if (prefs.mkTex === true) { b.ptx = true; if (prefs.mkGrain != null && prefs.mkGrain !== 100) b.mg = prefs.mkGrain / 100; } } // flick gradients; paper; dirty tip; paper texture
-  if (vbrush === "marker") { b.tw = true; /* true widths: a bullet draws as wide as its size */ const nt = prefs.mkTip; if (nt === "bullet" || nt === "brush") b.nt = nt; if (prefs.mkDry === true) b.dr = true; if (prefs.mkBlend === true) b.cb = true; if (prefs.mkFine !== true) b.ns = true; if (prefs.mkDryEnd === true) b.de = (prefs.mkFadeLen ?? 35) / 100;
+  if (vbrush === "marker") { b.tw = true; /* true widths: a bullet draws as wide as its size */ const nt = prefs.mkTip; if (nt === "bullet" || nt === "brush") b.nt = nt; if (prefs.mkDry === true) b.dr = true; if (prefs.mkBlend === true) b.cb = true; if (prefs.mkFine !== true) b.ns = true; if (prefs.mkSpeed === true) b.spk = (prefs.mkSpeedAmt ?? 50) / 100; if (prefs.mkDryEnd === true) b.de = (prefs.mkFadeLen ?? 35) / 100;
     const mm = prefs.mkMode === "wet" || prefs.mkMode === "dry" ? prefs.mkMode : ""; if (mm) b.mm = mm; b.t0 = Date.now(); } // tip; running dry; colourless blender; wet blending (with when it was laid)
   if (vbrush === "watercolor" && pr && prefs.wcRim !== false) b.pw = true;
   if (vbrush === "watercolor" && pr && prefs.wcGran !== false) b.pq = true;
@@ -6070,7 +6142,7 @@ function newBrush(pr, sv, dw, tl, td) {
   if (dw && (vbrush === "line" || vbrush === "ink" || vbrush === "airbrush" || vbrush === "pastel" || vbrush === "marker" || vbrush === "watercolor" || vbrush === "pencil" || vbrush === "smudge")) b.dw = dw.map((v) => Math.round(v));
   if (sv && (vbrush === "airbrush" || vbrush === "pastel" || vbrush === "marker" || vbrush === "watercolor" || vbrush === "pencil" || vbrush === "smudge") && sv.some((x) => x < 0.98)) b.sa = sv; // speed: a quick pass sprays / lays down less // how long the pen rested where it touched down and before it lifted (ms): the ink dots
   if (po) b.po = true;
-  if (tl && vbrush === "pencil" && prefs.pgTilt !== false) b.tl = tl; // tilt: shading with the side of the lead
+  if (tl && vbrush === "pencil") { b.tl = tl; b.sk = +Math.max(1, pgSideMm() * PX_MM / width).toFixed(3); } // tilt, or the Side switch (see tiltOf): shading with the side of the lead
   if (tl && vbrush === "ink" && prefs.inkTilt !== false) b.tl = tl; // tilt: the side of a brush pen
   if (tl && vbrush === "smudge" && prefs.smTilt !== false) b.tl = tl; // tilt: the flat of the finger / stump
   if (tl && td && vbrush === "airbrush" && prefs.airTilt !== false) { b.tl = tl; b.tx = td.x; b.ty = td.y; } // tilt: the nozzle at an angle sprays a cone
@@ -8359,8 +8431,12 @@ function paintTiles(c, map, R, xf) {
 function rgba(hex, a) { const n = rgbOf(hex); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
 const pressureOf = (e) => e.pointerType === "pen" ? Math.max(0.05, e.pressure || 0.5) : 1; // mouse and touch: full
 // How far a pen leans over (0: upright or the usual writing angle, 1: nearly flat — shading with the side of the
-// lead). From altitudeAngle (Safari / iPad: π/2 = upright) or tiltX / tiltY (degrees from upright); mouse, touch: 0.
-const tiltOf = (e) => { if (e.pointerType !== "pen") return 0; let a = null; // the angle from upright, degrees
+// lead). From altitudeAngle (Safari / iPad: π/2 = upright) or tiltX / tiltY (degrees from upright); mouse, touch: 0,
+// or 1 with the Pencil brush set to Side.
+const tiltOf = (e) => { const pencil = vbrush === "pencil";
+  if (e.pointerType !== "pen") return pencil && prefs.pgSide === true ? 1 : 0; // mouse and finger: the Pencil's Tip | Side switch
+  if (pencil && prefs.pgTilt === false) return 0;
+  let a = null; // the angle from upright, degrees
   if (typeof e.altitudeAngle === "number" && e.altitudeAngle > 0 && e.altitudeAngle < Math.PI / 2 - 1e-3) a = 90 - e.altitudeAngle * 180 / Math.PI;
   else if (e.tiltX || e.tiltY) { const tx = Math.tan((e.tiltX || 0) * Math.PI / 180), ty = Math.tan((e.tiltY || 0) * Math.PI / 180); a = Math.atan(Math.hypot(tx, ty)) * 180 / Math.PI; }
   return a == null ? 0 : Math.max(0, Math.min(1, (a - 40) / 35)); };
@@ -12709,8 +12785,11 @@ $("snap").onchange = (e) => { prefs.snap = e.target.checked; savePrefs(); };
 const HOLD_MS = 450, HOLD_PX = 4, AIR_HOLD_MS = 800; // the airbrush waits longer: shorter pauses build up a spot of paint instead
 // Commit: the freehand stroke first (one undo step), then the shape replacing it (another), so
 // the first undo returns the freehand line. The brush and pressure profile come from the freehand.
+// A mouse or finger stroke drawn with the Side switch stays a side stroke when it is held into a clean shape (whose
+// points no longer match the samples along the gesture).
+function sideTl(g) { return vbrush === "pencil" && !g.pen && g.tls && g.tls[0] === 1 ? [1, 1] : undefined; }
 function commitHoldShape(g) {
-  const b = newBrush(pressureProfile(g.raw, g.rawPrs)), flat = g.raw.flat(), M = symActive() ? symMats() : [[1, 0, 0, 1, 0, 0]];
+  const b = newBrush(pressureProfile(g.raw, g.rawPrs), undefined, undefined, sideTl(g)), flat = g.raw.flat(), M = symActive() ? symMats() : [[1, 0, 0, 1, 0, 0]];
   let ids;
   if (M.length === 1) {
     const id = edit("add stroke", () => withF64(flat, (p) => { const id = W.fc_add_stroke(p, g.raw.length, 1, rgbOf(ink), width) >>> 0; if (b) brushesOf(cur()).set(id, b); return id; }));
@@ -17203,7 +17282,7 @@ function pieceBrush(s, P) {
     const at = (u) => (u > 1 ? u - 1 : u);
     for (const k of prof) { if (ok) out[k] = Array.from({ length: b[k].length }, (_, i) => +profileAt(b[k], at(u0 + (u1 - u0) * i / (b[k].length - 1))).toFixed(3)); else delete out[k]; }
     if (b.wt) { const m = ok ? b.wt.map(([a0, a1, sd]) => [(a0 - u0) / (u1 - u0), (a1 - u0) / (u1 - u0), sd]).filter(([a0, a1]) => a1 > 0 && a0 < 1).map(([a0, a1, sd]) => [+Math.max(0, a0).toFixed(4), +Math.min(1, a1).toFixed(4), sd]) : []; if (m.length) out.wt = m; else delete out.wt; }
-    if (b.pz) { const m = ok ? b.pz.map(([u, ms]) => [(u - u0) / (u1 - u0), ms]).filter(([u]) => u > 0 && u < 1).map(([u, ms]) => [+u.toFixed(4), ms]) : []; if (m.length) out.pz = m; else delete out.pz; }
+    if (b.pz) { const m = ok ? b.pz.map(([u, ms]) => [(u - u0) / (u1 - u0), ms]).filter(([u]) => u > -1e-6 && u < 1 + 1e-6).map(([u, ms]) => [+Math.max(0, Math.min(1, u)).toFixed(4), ms]) : []; if (m.length) out.pz = m; else delete out.pz; }
     if (b.dw) { const tol = Math.max(s.width, 1) / Math.max(L, 1e-9), dw = ok ? [u0 < tol ? b.dw[0] : 0, u1 > 1 - tol && u1 <= 1 + 1e-9 ? b.dw[1] : 0] : [0, 0]; if (dw[0] || dw[1]) out.dw = dw; else delete out.dw; }
   }
   if (out.kind === "line" && !(out.po && out.pr) && !(out.op < 1)) return null; // a plain fine liner needs no record
