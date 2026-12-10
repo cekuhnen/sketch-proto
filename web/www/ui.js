@@ -135,10 +135,8 @@
   bFull.onclick = toggleFull; document.addEventListener("fullscreenchange", fullUI); document.addEventListener("webkitfullscreenchange", fullUI);
   window.fcFullScreen = toggleFull;
   addEventListener("keydown", (e) => { if (fsCan && e.ctrlKey && e.metaKey && e.key.toLowerCase() === "f") { e.preventDefault(); e.stopImmediatePropagation(); toggleFull(); } }, true); /* ⌃⌘F, as macOS apps */
-  TR.append(bFull);
-  TR.append(el("span", { class: "uisep" }));
   const bLayers = iconBtn("uiLayers", "layers", "Show / hide the layers");
-  TR.append(bLayers);
+  TR.append(bLayers, el("span", { class: "uisep" }), bFull); /* (layers next to the view readouts; full screen and hide-controls together at the end) */
   /* Draw freely: hide every control; a faint corner handle or Tab brings them back */
   const bZen = iconBtn("uiZenOn", "zen", "Hide all controls to sketch freely (Tab). A small handle in the top-right corner, or Tab, brings them back."); TR.append(bZen);
   const bZenBack = iconBtn("uiZen", "zen", "Show the controls (Tab)"); bZenBack.hidden = true; body.appendChild(bZenBack);
