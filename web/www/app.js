@@ -6165,7 +6165,8 @@ function rebrush(k) { // every layer in the selection, one undo step
     const from = brushOf(g.layer, id), keep = from && from.kind === k ? from : null;
     const to = keep || { kind: k, ...(from?.pr ? { pr: from.pr, ...(from.po ? { po: true } : {}) } : {}), ...(k === "marker" ? { tw: true } : {}), ...(k === "hatch" ? hatchOpt() : {}), ...(k === "dash" ? { dp: prefs.dashPat || "center", ...(prefs.dashSize && prefs.dashSize !== 1 ? { ds: prefs.dashSize } : {}) } : {}) };
     if (from?.op != null && to.op == null && to !== keep) to.op = from.op; // so does the stroke's opacity
-    if (from?.fs && to !== keep && (k === "line" || k === "knockout")) { to.fs = true; delete to.pr; delete to.po; if (k === "knockout") delete to.op; } // a fill shape stays a shape: filled (Fine liner) or a knock-out
+    if ((from?.fs || from?.fz) && to !== keep) { // a fill shape stays a shape: filled (Fine liner) or a knock-out; any other brush draws its outline but remembers (fz), so going back to Fine liner or Knock-out fills it again
+      if (k === "line" || k === "knockout") { to.fs = true; delete to.fz; delete to.pr; delete to.po; if (k === "knockout") delete to.op; } else { to.fz = true; delete to.fs; } }
     return { id, from, to: k === "line" && !to.po && to.op == null && !to.fs ? null : to }; // pressure opacity stays with the stroke
   }).filter((it) => (it.from?.kind || "line") !== k) })).filter((c) => c.items.length);
   if (!cmds.length) return;
