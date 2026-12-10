@@ -1748,15 +1748,18 @@ function koWidths(s, b) { // pen pressure → the width along the stroke (as the
   return rs;
 }
 function koShape(s, b, cp) { // → draw(o, band): the knock-out's shape in o (its width, or the pressure's widths), shrunk by band (inward soft edge)
+  if (b && b.fs) { const path = koPath(s, cp); return (o, band = 0) => { o.fill(path, "nonzero"); if (band > 0) { o.save(); o.globalCompositeOperation = "destination-out"; o.lineJoin = "round"; o.lineWidth = band; o.stroke(path); o.restore(); } }; } // a knock-out fill shape (Fill shape, knock-out): its area, not its outline; soft: shrunk inward as the mask's filled shapes
   const rs = koWidths(s, b);
   if (rs) { let out = null; return (o, band = 0) => o.fill(band > 0 ? polyPath(widthOutline(s.pts, rs.map((r) => Math.max(0.01, r - band / 2)))) : (out ||= polyPath(widthOutline(s.pts, rs))), "nonzero"); }
   const path = koPath(s, cp); return (o, band = 0) => { o.lineCap = "round"; o.lineJoin = "round"; o.lineWidth = Math.max(0.01, s.width - band); o.stroke(path); };
 }
+function koFsWidth(s) { const q = bboxOf(s.pts); return Math.max(0.5, 0.4 * Math.min(q[2] - q[0], q[3] - q[1])); }
 function koCut(c, s, b, cp) { // as the mask brush draws: a round stroke of the stroke's width (with pressure: wider where pressed harder); soft: blurred by soft × width (0 = a hard edge)
   const shape = koShape(s, b, cp);
   c.save(); c.globalCompositeOperation = "destination-out"; c.globalAlpha = Math.max(0, Math.min(1, (b.dens ?? 1) * (b.op ?? 1))); c.strokeStyle = c.fillStyle = "#000";
   const T = c.getTransform(), k = Math.hypot(T.a, T.b) || 1;
-  if (b.soft > 0) maskSoftOp(c, { soft: b.soft, width: s.width, pts: s.pts, ...(b.ps ? { ws: [s.width] } : {}) }, { v: { s: k }, r: 1, w: c.canvas.width, h: c.canvas.height }, shape); else shape(c);
+  const sw = b.fs ? koFsWidth(s) : s.width; // (a fill shape: soft runs in from its edge by a share of its size — 100 % = a tenth of its narrower side, blurred)
+  if (b.soft > 0) maskSoftOp(c, { soft: b.soft, width: sw, pts: s.pts, ...(b.ps && !b.fs ? { ws: [s.width] } : {}) }, { v: { s: k }, r: 1, w: c.canvas.width, h: c.canvas.height }, shape); else shape(c);
   c.restore();
 }
 // ── wet marker groups ──
@@ -5842,7 +5845,7 @@ function syncAirUI() {
   $("mkLbl").hidden = $("mkEdgeLbl").hidden = $("mkStreakLbl").hidden = !(pen && vbrush === "marker"); $("mkNibLbl").hidden = !(vec && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); $("mkTipLbl").hidden = $("mkModeLbl").hidden = $("mkDryLbl").hidden = $("mkBlendLbl").hidden = $("mkPaperLbl").hidden = $("mkDirtyLbl").hidden = $("mkTexLbl").hidden = $("mkDryEndLbl").hidden = !(vec && vbrush === "marker"); $("mkFadeLenLbl").hidden = !(vec && vbrush === "marker" && prefs.mkDryEnd === true); $("mkGrainLbl").hidden = $("mkGrainSzLbl").hidden = !(vec && vbrush === "marker" && prefs.mkTex === true); $("mkFineLbl").hidden = $("mkSpeedLbl").hidden = !(vec && vbrush === "marker"); $("mkSpeedAmtLbl").hidden = !(vec && vbrush === "marker" && prefs.mkSpeed === true); if (prefs.mkFine !== true) $("mkStreakLbl").hidden = true; $("mkFollowLbl").hidden = !(pen && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); try { nibIcon(); } catch {}
   $("inkLbl").hidden = $("inkTiltLbl").hidden = !(pen && vbrush === "ink"); $("inkRimLbl").hidden = $("inkNibLbl").hidden = $("inkFeatherLbl").hidden = $("inkRoughLbl").hidden = !(vec && vbrush === "ink"); $("inkShadeLbl").hidden = $("inkDilLbl").hidden = $("inkSheenLbl").hidden = !(vec && vbrush === "ink"); $("inkAngLbl").hidden = !(vec && vbrush === "ink" && prefs.inkNib === "italic"); $("inkSpeedLbl").hidden = !(pen && vbrush === "ink");
   $("psSoftLbl").hidden = $("psDensLbl").hidden = $("psGrainLbl").hidden = $("psStreakLbl").hidden = !(vec && vbrush === "pastel"); $("psPressLbl").hidden = !(pen && vbrush === "pastel");
-  $("airLbl").hidden = !(vec && (vbrush === "airbrush" || sm)); $("koLbl").hidden = !(vec && vbrush === "knockout"); $("airSoftLbl").hidden = sm; $("airPressLbl").hidden = !pen; $("airSpkLbl").hidden = $("airSpitLbl").hidden = $("airGrainLbl").hidden = $("airPaintLbl").hidden = !(vec && vbrush === "airbrush"); $("airStencil").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel")); $("airSideLbl").hidden = $("airEdgeLbl").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel") && airStencil); $("airPModeLbl").hidden = $("airTiltLbl").hidden = !(pen && vbrush === "airbrush"); $("bSoftLbl").hidden = tool !== "airbrush";
+  $("airLbl").hidden = !(vec && (vbrush === "airbrush" || sm)); { const fsKo = tool === "fshape" && prefs.fsKo === true && !maskEdit; $("koLbl").hidden = !((vec && vbrush === "knockout") || fsKo); $("koPress").parentElement.hidden = fsKo; } // (Fill shape as a knock-out: soft and strength, no pressure) $("airSoftLbl").hidden = sm; $("airPressLbl").hidden = !pen; $("airSpkLbl").hidden = $("airSpitLbl").hidden = $("airGrainLbl").hidden = $("airPaintLbl").hidden = !(vec && vbrush === "airbrush"); $("airStencil").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel")); $("airSideLbl").hidden = $("airEdgeLbl").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel") && airStencil); $("airPModeLbl").hidden = $("airTiltLbl").hidden = !(pen && vbrush === "airbrush"); $("bSoftLbl").hidden = tool !== "airbrush";
   const d = sm ? prefs.smDens ?? 0.65 : airOpt.dens; $("airDens").value = Math.round(d * 100); $("airDensOut").textContent = $("airDens").value + "%";
   $("airPress").checked = sm ? prefs.smPress !== false : prefs.airPress !== false;
 }
@@ -6159,7 +6162,8 @@ function rebrush(k) { // every layer in the selection, one undo step
     const from = brushOf(g.layer, id), keep = from && from.kind === k ? from : null;
     const to = keep || { kind: k, ...(from?.pr ? { pr: from.pr, ...(from.po ? { po: true } : {}) } : {}), ...(k === "marker" ? { tw: true } : {}), ...(k === "hatch" ? hatchOpt() : {}), ...(k === "dash" ? { dp: prefs.dashPat || "center", ...(prefs.dashSize && prefs.dashSize !== 1 ? { ds: prefs.dashSize } : {}) } : {}) };
     if (from?.op != null && to.op == null && to !== keep) to.op = from.op; // so does the stroke's opacity
-    return { id, from, to: k === "line" && !to.po && to.op == null ? null : to }; // pressure opacity stays with the stroke
+    if (from?.fs && to !== keep && (k === "line" || k === "knockout")) { to.fs = true; delete to.pr; delete to.po; if (k === "knockout") delete to.op; } // a fill shape stays a shape: filled (Fine liner) or a knock-out
+    return { id, from, to: k === "line" && !to.po && to.op == null && !to.fs ? null : to }; // pressure opacity stays with the stroke
   }).filter((it) => (it.from?.kind || "line") !== k) })).filter((c) => c.items.length);
   if (!cmds.length) return;
   const cmd = cmds.length === 1 ? cmds[0] : { t: "multi", layer: active, cmds }, n = cmds.reduce((a, c) => a + c.items.length, 0);
@@ -7758,7 +7762,7 @@ function imgRowDrag(e, L, tok, row) { /* tok: an image id, or "P" for the layer'
 // layer of more than STROKE_ROWS strokes the rows show the front ones and any selected ones, with a note for the rest.
 const strokeRowsOpen = new Set(), STROKE_ROWS = 150;
 function strokeRowName(L, s) {
-  const b = brushOf(L.id, s.id); if (b && b.fs) return "Fill shape"; if (b && b.kind === "knockout") return "Knock-out";
+  const b = brushOf(L.id, s.id); if (b && b.fs) return b.kind === "knockout" ? "Knock-out shape" : "Fill shape"; if (b && b.kind === "knockout") return "Knock-out";
   const r = shapesOf(L).get(s.id), n = r ? shapeName(r) : ""; if (n) return n[0].toUpperCase() + n.slice(1);
   return (BRUSHES[b ? b.kind : "line"] || BRUSHES.line).name;
 }
@@ -7767,7 +7771,7 @@ function strokeThumb(L, s) {
   try { const P = s.pts, b = brushOf(L.id, s.id); let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let k = 0; k + 1 < P.length; k += 2) { x0 = Math.min(x0, P[k]); y0 = Math.min(y0, P[k + 1]); x1 = Math.max(x1, P[k]); y1 = Math.max(y1, P[k + 1]); }
     const k = Math.min(48 / Math.max(1e-9, x1 - x0), 32 / Math.max(1e-9, y1 - y0)), g = th.getContext("2d"); g.setTransform(k, 0, 0, k, 28 - (x0 + x1) / 2 * k, 20 - (y0 + y1) / 2 * k);
     const path = pathOf(P), ko = b && b.kind === "knockout"; g.lineCap = g.lineJoin = "round";
-    if (b && b.fs) { g.fillStyle = s.color; g.fill(path, "nonzero"); } else { g.strokeStyle = ko ? "#9aa1ab" : s.color; g.lineWidth = Math.max(1.6, Math.min(6, s.width * k)) / k; if (ko) g.setLineDash([3 / k, 2 / k]); g.stroke(path); } } catch {}
+    if (b && b.fs) { g.fillStyle = ko ? "#9aa1ab" : s.color; g.fill(path, "nonzero"); } else { g.strokeStyle = ko ? "#9aa1ab" : s.color; g.lineWidth = Math.max(1.6, Math.min(6, s.width * k)) / k; if (ko) g.setLineDash([3 / k, 2 / k]); g.stroke(path); } } catch {}
   return th;
 }
 function strokeRows(L, list) {
@@ -12439,6 +12443,7 @@ const SHAPE_FROM0 = { rect: "corner", ellipse: "corner", circle: "centre" };
 const shapeFrom = (m) => (prefs.shapeFrom && prefs.shapeFrom[m]) || SHAPE_FROM0[m] || "corner";
 const shapeFromC = (g) => (shapeFrom(g.mode) === "centre") !== !!g.alt;
 const SHAPE_FROM_TXT = { rect: ["corner → corner", "centre → corner"], ellipse: ["corner → corner", "centre → axes"], circle: ["corner → corner", "centre → edge"] };
+$("fsMode").onclick = (e) => { const b = e.target.closest("button[data-m]"); if (!b) return; prefs.fsKo = b.dataset.m === "ko"; savePrefs(); fsUI(); };
 $("fsClose").onclick = (e) => { const b = e.target.closest("button[data-c]"); if (!b) return; prefs.fsClose = b.dataset.c; savePrefs(); fsUI(); };
 function shapeFromUI() {
   const m = shapeMode, on = tool === "shape" && !!SHAPE_FROM_TXT[m], seg = $("shapeFromSeg"); if (seg.hidden === on) seg.hidden = !on; if (!on) return;
@@ -12454,7 +12459,9 @@ $("shapeFromSeg").onclick = (e) => { const b = e.target.closest("button[data-f]"
 // The path settles like the Pen's (its smoothing) and keeps few points, so the Edit tool, Simplify and Fair work on it.
 const FS_SNAP = 16;
 const fsSmooth = () => (prefs.fsClose || "smooth") === "smooth";
-function fsUI() { const seg = $("fsClose"); if (!seg) return; for (const b of seg.children) b.classList.toggle("on", b.dataset.c === (prefs.fsClose || "smooth")); }
+function fsUI() { const seg = $("fsClose"); if (!seg) return; for (const b of seg.children) b.classList.toggle("on", b.dataset.c === (prefs.fsClose || "smooth"));
+  const ko = prefs.fsKo === true, km = $("fsMode"); if (km) for (const b of km.children) b.classList.toggle("on", (b.dataset.m === "ko") === ko);
+  try { syncAirUI(); } catch {} } // (knock-out: its soft and strength show)
 function fshapePlan(P0, near) { // drawn points [[x, y]…] → the closed control points (flat) and how it closed (near: it ended on the start)
   let P = P0.map((p) => [...p]);
   if (P.length >= 4) { const sg = settleSigma(); if (sg > 0) { const g = { pts: P.slice(0, 2).map((p) => [...p]), sg0: sg }; for (let i = 2; i < P.length; i++) { g.pts.push([...P[i]]); penSettle(g); } P = g.pts; } }
@@ -12497,15 +12504,16 @@ function fshapeCommit(g) {
   const bb = bboxOf(Q); if (Math.min(bb[2] - bb[0], bb[3] - bb[1]) * view.s < 3) { toast("Fill shape: draw round an area (it closes by itself when you lift)."); return; }
   if (maskEdit) { maskAddFill(Q, smooth, g.final ? g.final.name : "fill shape", open); return; } // editing a mask: a filled mask shape
   let op = 1; try { const a = slotAlpha("fill"); if (a != null && a < 1) op = a; } catch {}
-  const s = { id: 0, color: fillCol, width: Math.max(0.1, 0.5 / view.s), smooth, pts: Q, brush: { kind: "line", fs: true, ...(op < 1 ? { op: +op.toFixed(3) } : {}) } };
+  const ko = prefs.fsKo === true; // knock-out: the shape hides what is under it on its layer (the Knock-out brush's soft and strength)
+  const s = { id: 0, color: fillCol, width: Math.max(0.1, 0.5 / view.s), smooth, pts: Q, brush: ko ? { kind: "knockout", fs: true, soft: prefs.koSoft ?? 0, dens: prefs.koDens ?? 1 } : { kind: "line", fs: true, ...(op < 1 ? { op: +op.toFixed(3) } : {}) } };
   const all = symActive() ? symStrokes(s) : [s];
-  geomEdit(`fill shape (${how})${all.length > 1 ? ` ×${all.length}` : ""}`, active, [], all, false);
+  geomEdit(`${ko ? "knock-out shape" : "fill shape"} (${how})${all.length > 1 ? ` ×${all.length}` : ""}`, active, [], all, false);
   sel.layer = active; sel.strokes = new Set([s.id]); sel.fills.clear();
   timing.op = `fill shape: ${Q.length / 2} points`;
 }
 function drawFshapeLive(px) { // while drawing: the shape filled, how it will close, the start's catch ring
   const g = live; if (!g || g.kind !== "fshape" || g.pts.length < 2) return;
-  const fc = maskEdit ? (maskMode === "hide" ? "rgba(229,72,77,.45)" : "rgba(47,111,222,.4)") : fillCol; // (into a mask: its hide / reveal colour)
+  const fc = maskEdit ? (maskMode === "hide" ? "rgba(229,72,77,.45)" : "rgba(47,111,222,.4)") : prefs.fsKo === true ? "rgba(125,133,144,.45)" : fillCol; // (into a mask: its hide / reveal colour; a knock-out: grey, as the brush)
   if (g.final) { const P = fsClosedPts(g.final.pts), path = g.final.smooth ? curvePath(P) : pathOf(P); ctx.save(); ctx.globalAlpha = 0.85; ctx.fillStyle = fc; ctx.fill(path, "nonzero"); ctx.globalAlpha = 1; ctx.lineWidth = 1.2 * px; ctx.strokeStyle = "rgba(47,111,222,.9)"; ctx.stroke(path); ctx.restore(); return; } // held: the clean shape
   const near = fsNear(g), plan = g.pts.length >= 3 ? fshapePlan(g.pts, near) : null, s0 = g.pts[0], e0 = g.pts[g.pts.length - 1];
   ctx.save();
