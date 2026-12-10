@@ -56,6 +56,7 @@
     curve: '<path d="M3.5 18C6 8 10 5 13 9s5 7 7.5-3"/><circle cx="3.5" cy="18" r="1.4" fill="currentColor"/><circle cx="20.5" cy="6" r="1.4" fill="currentColor"/>',
     menu: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
     undo: '<path d="M9 5L4 10l5 5"/><path d="M4 10h10a5.5 5.5 0 0 1 0 11h-3"/>', redo: '<path d="M15 5l5 5-5 5"/><path d="M20 10H10a5.5 5.5 0 0 0 0 11h3"/>',
+    zen: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
     layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
     full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', fullExit: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
     more: '<circle cx="6" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="18" cy="12" r="1.4" fill="currentColor"/>',
@@ -138,6 +139,18 @@
   TR.append(el("span", { class: "uisep" }));
   const bLayers = iconBtn("uiLayers", "layers", "Show / hide the layers");
   TR.append(bLayers);
+  /* Draw freely: hide every control; a faint corner handle or Tab brings them back */
+  const bZen = iconBtn("uiZenOn", "zen", "Hide all controls to sketch freely (Tab). A small handle in the top-left corner, or Tab, brings them back."); TR.append(bZen);
+  const bZenBack = iconBtn("uiZen", "zen", "Show the controls (Tab)"); bZenBack.hidden = true; body.appendChild(bZenBack);
+  function zen(on) {
+    on = on === undefined ? !body.classList.contains("zen") : !!on;
+    if (on) { try { closePop(); } catch {} try { $("wheelPanel").hidden = true; } catch {} }
+    body.classList.toggle("zen", on); bZenBack.hidden = !on;
+    if (on) { const t = $("toast"); t.textContent = "Controls hidden — Tab or the corner handle brings them back"; t.classList.add("show"); clearTimeout(zen.t); zen.t = setTimeout(() => t.classList.remove("show"), 2200); }
+    try { layout(); } catch {}
+  }
+  bZen.onclick = () => zen(true); bZenBack.onclick = () => zen(false);
+  addEventListener("keydown", (e) => { if (e.key !== "Tab" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable) return; e.preventDefault(); zen(); });
   body.appendChild($("exportPanel")); // Export: a dialog in the middle of the window, above everything (it used to sit in the Layers column)
   const popSet = pop("uiPopSet", "Preferences");
   for (const id of ["penOnly", "fastNav", "liteBrush", "perfBtn", "dbg"]) { const b = move(id, popSet); b.classList.add("uimi"); }
