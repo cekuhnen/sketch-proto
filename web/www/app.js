@@ -1753,7 +1753,10 @@ function koShape(s, b, cp) { // → draw(o, band): the knock-out's shape in o (i
   if (rs) { let out = null; return (o, band = 0) => o.fill(band > 0 ? polyPath(widthOutline(s.pts, rs.map((r) => Math.max(0.01, r - band / 2)))) : (out ||= polyPath(widthOutline(s.pts, rs))), "nonzero"); }
   const path = koPath(s, cp); return (o, band = 0) => { o.lineCap = "round"; o.lineJoin = "round"; o.lineWidth = Math.max(0.01, s.width - band); o.stroke(path); };
 }
-function koFsWidth(s) { const q = bboxOf(s.pts); return Math.max(0.5, 0.4 * Math.min(q[2] - q[0], q[3] - q[1])); }
+// A filled shape's soft edge (mask fill shapes, knock-out fill shapes) scales with the shape: as for a stroke of 0.4 × its
+// narrower side — soft 100 % fades in by a tenth of that side (then blurred). Before 2026-12-10 a mask fill took the mask brush's width.
+function fillSoftW(P) { const q = bboxOf(P); return Math.max(0.5, 0.4 * Math.min(q[2] - q[0], q[3] - q[1])); }
+function koFsWidth(s) { return fillSoftW(s.pts); }
 function koCut(c, s, b, cp) { // as the mask brush draws: a round stroke of the stroke's width (with pressure: wider where pressed harder); soft: blurred by soft × width (0 = a hard edge)
   const shape = koShape(s, b, cp);
   c.save(); c.globalCompositeOperation = "destination-out"; c.globalAlpha = Math.max(0, Math.min(1, (b.dens ?? 1) * (b.op ?? 1))); c.strokeStyle = c.fillStyle = "#000";
@@ -1840,7 +1843,7 @@ let softCv = null;
 // Soft edges (mask brush, knock-out) fade inward only: the shape is drawn smaller by the fade band and blurred by a quarter of
 // it, so the fade runs from the stroke's own edge towards its middle and nothing spreads past its width (soft 100 %: the
 // band is half the width). Before 2026-12-05 the whole stroke was blurred by soft × width, which made it look wider.
-const softBand = (op) => (op.soft > 0 ? Math.min(1, op.soft) * 0.5 * op.width : 0); // (half the width at most: the middle stays at full strength)
+const softBand = (op) => (op.soft > 0 ? Math.min(1, op.soft) * 0.5 * (op.fill ? fillSoftW(op.pts) : op.width) : 0); // (a filled shape — Fill shape, Fill into a mask: by its own size, see fillSoftW) // (half the width at most: the middle stays at full strength)
 function maskSoftOp(m, op, R, draw) { // draw(ctx, band) puts the op's shape (white) into ctx in world units, shrunk by band; m: world transform, its composite set
   const T = m.getTransform(), band = softBand(op), blur = band / 4 * R.v.s * R.r, k = Math.hypot(T.a, T.b);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

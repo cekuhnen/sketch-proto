@@ -376,7 +376,7 @@
       <span id="maskGrp" hidden style="display:contents">
         <span class="seg"><button id="mHide" title="Paint to hide (X toggles)">Hide</button><button id="mReveal" title="Paint to reveal (X toggles)">Reveal</button></span>
         <label title="Mask brush size ([ ])">size <input id="brush" type="range" min="1" max="200" step="1" value="16"><output id="brushOut">16</output></label>
-        <label title="Soft edge">soft <input id="soft" type="range" min="0" max="100" step="5" value="0"><output id="softOut">0%</output></label>
+        <label title="Soft edge: 0 % = hard; higher = fading in from the edge (a stroke: by a share of its width; a filled shape: by a share of its size)">soft <input id="soft" type="range" min="0" max="100" step="5" value="0"><output id="softOut">0%</output></label>
         <label id="mOpLbl" title="Opacity of new mask strokes, shapes and regions: how much they hide or reveal (100 % = fully)">opacity <input id="mOpacity" type="range" min="5" max="100" step="5" value="100"><output id="mOpacityOut">100%</output></label>
         <label title="With a pen, pressure sets the mask brush width along the stroke (light = thin). Mouse and touch paint the full size."><input id="mpress" type="checkbox" checked> pressure</label>
       </span>
