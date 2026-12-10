@@ -6257,6 +6257,7 @@ function selPanel() {
   if (ss.length && !shape?.from) { if (shapeValid()) shapeSliders(shape.ts, shape.tp, shape.tq || 0, shape.tf || 0); else shapeSliders(0, 0, 0, 0); }
   const fsN = ss.filter((x) => brushOf(sel.layer, x.id)?.fs).length, onlyFs = fsN > 0 && fsN === ss.length; // fill shapes: a fill or a knock-out, no brush and no width (a curve is a curve, a fill a fill)
   $("selFsRow").hidden = !fsN; $("selBrush").closest(".selColRow").hidden = onlyFs; $("selWidth").closest("label").hidden = onlyFs;
+  { const allKo = ss.length > 0 && ss.every((x) => brushOf(sel.layer, x.id)?.kind === "knockout"); $("selStrokeCol").hidden = allKo; if (allKo) $("selStrokeColTxt").textContent = ""; $("selStrokeCol").closest(".selAppear").hidden = allKo && onlyFs; } // knock-outs: no colour (they only cut); knock-out shapes: nothing left in that row
   if (fsN) { const ks = new Set(ss.map((x) => brushOf(sel.layer, x.id)).filter((b) => b?.fs).map((b) => b.kind === "knockout")); for (const b of $("selFsMode").children) b.classList.toggle("on", ks.size === 1 && (b.dataset.m === "ko") === [...ks][0]); }
   const kinds = new Set(ss.filter((x) => !brushOf(sel.layer, x.id)?.fs).map((x) => brushOf(sel.layer, x.id)?.kind || "line")); // (the Brush menu: the strokes only)
   if (document.activeElement !== $("selBrush")) { $("selBrush").value = kinds.size === 1 ? [...kinds][0] : ""; $("selBrush").title = kinds.size === 1 ? (BRUSHES[[...kinds][0]]?.tip || "Brush of the selected strokes") : "The selected strokes have different brushes: pick one for all"; }

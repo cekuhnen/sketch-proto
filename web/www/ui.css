@@ -312,6 +312,7 @@ body.uiLefty .status { left: 280px; }
 #sel #selMoveRow[hidden] { display: none; }
 #sel #selMoveTo { width: auto; max-width: 130px; min-height: 28px; font-size: 12px; padding: 0 22px 0 8px; border-radius: 8px; border: 0; background-color: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); text-overflow: ellipsis; }
 #sel .selAppear { display: flex; align-items: center; gap: 8px; }
+#sel .selAppear[hidden], #sel .selColBtn[hidden] { display: none; }
 #sel .selAppear > label:last-child { flex: 1 1 auto; }
 #sel .selAppear #selStrokeColTxt:empty { display: none; }
 #sel .selAppear .selNumRow:first-of-type { flex: none; }
