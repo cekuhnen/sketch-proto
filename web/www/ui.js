@@ -140,7 +140,7 @@
   const bLayers = iconBtn("uiLayers", "layers", "Show / hide the layers");
   TR.append(bLayers);
   /* Draw freely: hide every control; a faint corner handle or Tab brings them back */
-  const bZen = iconBtn("uiZenOn", "zen", "Hide all controls to sketch freely (Tab). A small handle in the top-left corner, or Tab, brings them back."); TR.append(bZen);
+  const bZen = iconBtn("uiZenOn", "zen", "Hide all controls to sketch freely (Tab). A small handle in the top-right corner, or Tab, brings them back."); TR.append(bZen);
   const bZenBack = iconBtn("uiZen", "zen", "Show the controls (Tab)"); bZenBack.hidden = true; body.appendChild(bZenBack);
   function zen(on) {
     on = on === undefined ? !body.classList.contains("zen") : !!on;

@@ -569,6 +569,6 @@ body.uiLefty .side { right: auto; left: calc(12px + var(--sal)); }
 
 /* draw freely: every control hidden; only the faint recall handle stays */
 body.zen .uif, body.zen .uipop, body.zen #uiScrim, body.zen #side, body.zen #selBar, body.zen .status, body.zen #blendChips, body.zen #gridTag, body.zen #penMoreGrp { display: none !important; }
-#uiZen { position: fixed; left: max(6px, env(safe-area-inset-left)); top: max(6px, env(safe-area-inset-top)); z-index: 8; width: 34px; height: 34px; opacity: .28; background: var(--chrome); border-radius: 10px; color: var(--ink); transition: opacity .15s; }
+#uiZen { position: fixed; right: max(6px, env(safe-area-inset-right)); top: max(6px, env(safe-area-inset-top)); z-index: 8; width: 34px; height: 34px; opacity: .28; background: var(--chrome); border-radius: 10px; color: var(--ink); transition: opacity .15s; }
 #uiZen:hover, #uiZen:active { opacity: .95; }
 #uiZen .uisvg { width: 18px; height: 18px; }
