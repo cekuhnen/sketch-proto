@@ -6005,6 +6005,15 @@ setVBrush(prefs.vbrush || "line");
 { const o = document.createElement("option"); o.value = ""; o.textContent = "mixed"; o.disabled = true; o.hidden = true; $("selBrush").appendChild(o); }
 brushMenu($("selBrush"), (k, b) => { const o = document.createElement("option"); o.value = k; o.textContent = b.name; o.title = b.tip; return o; });
 $("selBrush").onchange = (e) => { if (e.target.value) rebrush(e.target.value); };
+function fsRetype(ko) { // the selected fill shapes become fills or knock-outs (one undo step); soft, strength and opacity stay with them
+  const cmds = selGroups().filter((g) => g.strokes.size && layerOf(g.layer)?.kind === "vector").map((g) => ({ t: "brush", layer: g.layer, items: [...g.strokes].map((id) => {
+    const from = brushOf(g.layer, id); if (!from?.fs || (from.kind === "knockout") === ko) return null;
+    const to = { ...from, kind: ko ? "knockout" : "line" }; if (ko) { to.soft ??= prefs.koSoft ?? 0; to.dens ??= prefs.koDens ?? 1; }
+    return { id, from, to }; }).filter(Boolean) })).filter((c) => c.items.length);
+  if (!cmds.length) return; const cmd = cmds.length === 1 ? cmds[0] : { t: "multi", layer: active, cmds }, n = cmds.reduce((a, c) => a + c.items.length, 0);
+  apply(cmd, +1); push(cmd); timing.op = `fill shape${n > 1 ? "s" : ""}: ${ko ? "knock-out" : "fill"}`; selPanel(); draw();
+}
+$("selFsMode").onclick = (e) => { const b = e.target.closest("button[data-m]"); if (b) fsRetype(b.dataset.m === "ko"); };
 // Brush record for a new stroke: kind, pressure profile, and pressure → opacity (Pen option).
 // A plain Line stroke without pressure opacity needs no record.
 // A new stroke's brush record; the airbrush keeps its softness and strength with the stroke.
@@ -6163,12 +6172,13 @@ function newBrush(pr, sv, dw, tl, td) {
 function rebrush(k) { // every layer in the selection, one undo step
   const cmds = selGroups().filter((g) => g.strokes.size && layerOf(g.layer)?.kind === "vector").map((g) => ({ t: "brush", layer: g.layer, items: [...g.strokes].map((id) => {
     const from = brushOf(g.layer, id), keep = from && from.kind === k ? from : null;
+    if (from?.fs) return { id, from, to: from }; // a fill shape keeps its own (fill | knock-out: refs), dropped by the filter below
     const to = keep || { kind: k, ...(from?.pr ? { pr: from.pr, ...(from.po ? { po: true } : {}) } : {}), ...(k === "marker" ? { tw: true } : {}), ...(k === "hatch" ? hatchOpt() : {}), ...(k === "dash" ? { dp: prefs.dashPat || "center", ...(prefs.dashSize && prefs.dashSize !== 1 ? { ds: prefs.dashSize } : {}) } : {}) };
     if (from?.op != null && to.op == null && to !== keep) to.op = from.op; // so does the stroke's opacity
     if ((from?.fs || from?.fz) && to !== keep) { // a fill shape stays a shape: filled (Fine liner) or a knock-out; any other brush draws its outline but remembers (fz), so going back to Fine liner or Knock-out fills it again
       if (k === "line" || k === "knockout") { to.fs = true; delete to.fz; delete to.pr; delete to.po; if (k === "knockout") delete to.op; } else { to.fz = true; delete to.fs; } }
     return { id, from, to: k === "line" && !to.po && to.op == null && !to.fs ? null : to }; // pressure opacity stays with the stroke
-  }).filter((it) => (it.from?.kind || "line") !== k) })).filter((c) => c.items.length);
+  }).filter((it) => it.to !== it.from && (it.from?.kind || "line") !== k) })).filter((c) => c.items.length);
   if (!cmds.length) return;
   const cmd = cmds.length === 1 ? cmds[0] : { t: "multi", layer: active, cmds }, n = cmds.reduce((a, c) => a + c.items.length, 0);
   apply(cmd, +1); push(cmd); timing.op = `brush: ${BRUSHES[k].name} (${n} stroke${n > 1 ? "s" : ""})`;
@@ -6245,7 +6255,10 @@ function selPanel() {
   } else $("selPtsInfo").textContent = "";
   dimsPanel();
   if (ss.length && !shape?.from) { if (shapeValid()) shapeSliders(shape.ts, shape.tp, shape.tq || 0, shape.tf || 0); else shapeSliders(0, 0, 0, 0); }
-  const kinds = new Set(ss.map((x) => brushOf(sel.layer, x.id)?.kind || "line"));
+  const fsN = ss.filter((x) => brushOf(sel.layer, x.id)?.fs).length, onlyFs = fsN > 0 && fsN === ss.length; // fill shapes: a fill or a knock-out, no brush and no width (a curve is a curve, a fill a fill)
+  $("selFsRow").hidden = !fsN; $("selBrush").closest(".selColRow").hidden = onlyFs; $("selWidth").closest("label").hidden = onlyFs;
+  if (fsN) { const ks = new Set(ss.map((x) => brushOf(sel.layer, x.id)).filter((b) => b?.fs).map((b) => b.kind === "knockout")); for (const b of $("selFsMode").children) b.classList.toggle("on", ks.size === 1 && (b.dataset.m === "ko") === [...ks][0]); }
+  const kinds = new Set(ss.filter((x) => !brushOf(sel.layer, x.id)?.fs).map((x) => brushOf(sel.layer, x.id)?.kind || "line")); // (the Brush menu: the strokes only)
   if (document.activeElement !== $("selBrush")) { $("selBrush").value = kinds.size === 1 ? [...kinds][0] : ""; $("selBrush").title = kinds.size === 1 ? (BRUSHES[[...kinds][0]]?.tip || "Brush of the selected strokes") : "The selected strokes have different brushes: pick one for all"; }
   selLookUI(ss);
   { const mB = ss.map((x) => brushOf(sel.layer, x.id)).filter((b) => b && b.kind === "marker"); $("selNibRow").hidden = !mB.length; if (mB.length && document.activeElement !== $("selNib")) { const v = new Set(mB.map((b) => normDeg((b.na ?? 70) - viewDeg()))); $("selNib").value = v.size === 1 ? [...v][0] : ""; } }
@@ -6533,10 +6546,10 @@ function styleDropAt(x, y) {
   for (const g of selGroups()) {
     const L = layerOf(g.layer); if (!L || L.kind !== "vector") continue;
     if (g.strokes.size) {
-      const items = snapshot("s", g).map((it) => ({ ...it, to: src.k === "s" ? { color: col, width: src.s.width } : { ...it.from, color: col } })).filter((it) => it.to.color !== it.from.color || it.to.width !== it.from.width);
+      const items = snapshot("s", g).map((it) => ({ ...it, to: src.k === "s" && !brushOf(g.layer, it.id)?.fs ? { color: col, width: src.s.width } : { ...it.from, color: col } })) // (a fill shape: only the colour).filter((it) => it.to.color !== it.from.color || it.to.width !== it.from.width);
       if (items.length) cmds.push({ t: "props", layer: g.layer, items });
       if (src.k === "s") { const bi = [];
-        for (const id of g.strokes) { const from = brushOf(g.layer, id) || null, to = copy(src.b) || { kind: "line" };
+        for (const id of g.strokes) { const from = brushOf(g.layer, id) || null; if (from?.fs) continue; const to = copy(src.b) || { kind: "line" }; delete to.fs; delete to.fz; // (fill shapes keep theirs; a stroke never becomes one)
           delete to.pr; delete to.po; delete to.t0; if (from?.pr) { to.pr = from.pr; if (from.po) to.po = true; } if (from?.t0 != null) to.t0 = from.t0; else if (src.b?.t0 != null) to.t0 = src.b.t0; // (its own pressure and time stay)
           const plain = to.kind === "line" && Object.keys(to).every((k) => k === "kind" || k === "pr"), T = plain ? null : to;
           if (JSON.stringify(from) !== JSON.stringify(T)) bi.push({ id, from, to: T }); }
