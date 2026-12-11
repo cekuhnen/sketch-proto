@@ -25,8 +25,9 @@ const m3Uid = () => "m" + Date.now().toString(36) + Math.random().toString(36).s
 async function m3Entry(model) {
   const hit = M3.cache.get(model.mid); if (hit) return hit;
   const { THREE, GLTFLoader } = await m3Lib();
-  const gltf = await new Promise((res, rej) => new GLTFLoader().parse(bufFromB64(model.glb), "", res, (e) => rej(e instanceof Error ? e : new Error(String(e && e.message || e)))));
-  const inner = gltf.scene || (gltf.scenes && gltf.scenes[0]); if (!inner) throw new Error("no scene in the file");
+  let inner; if (model.gen) inner = m3Shape(THREE, model.gen); /* a shape from the library: built from its sizes, no file */
+  else { const gltf = await new Promise((res, rej) => new GLTFLoader().parse(bufFromB64(model.glb), "", res, (e) => rej(e instanceof Error ? e : new Error(String(e && e.message || e))))); inner = gltf.scene || (gltf.scenes && gltf.scenes[0]); }
+  if (!inner) throw new Error("no scene in the file");
   const box = new THREE.Box3().setFromObject(inner); if (box.isEmpty()) throw new Error("the model has no geometry");
   const c = box.getCenter(new THREE.Vector3()), radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
   inner.position.sub(c); const root = new THREE.Group(); root.add(inner);
@@ -512,8 +513,12 @@ async function importModel(file, n = 0) {
   toast(`Loading ${name}…`);
   let buf; try { buf = await file.arrayBuffer(); } catch { toast(`${file.name} couldn't be read.`); return; }
   try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
-  const model = { mid: m3Uid(), glb: b64FromBuf(buf), style: "clay", spin: 0, light: 135, lock: false, cam: { proj: "persp", lens: 50, az: 35 * DEG, el: 22 * DEG, roll: 0, target: [0, 0, 0], dist: 1 } };
+  const model = m3NewModel({ glb: b64FromBuf(buf) });
   let E; try { E = await m3Entry(model); } catch (e) { toast(`${file.name} couldn't be read as a GLB model: ${/draco|meshopt|extension/i.test(e.message) ? "it uses compression this viewer can't read yet (Draco / meshopt)" : e.message}.`); return; }
+  m3AddModel(model, E, name, n);
+}
+const m3NewModel = (o) => ({ mid: m3Uid(), ...o, style: "clay", spin: 0, light: 135, lock: false, cam: { proj: "persp", lens: 50, az: 35 * DEG, el: 22 * DEG, roll: 0, target: [0, 0, 0], dist: 1 } });
+function m3AddModel(model, E, name, n = 0) { // a model just read (a GLB file or a library shape) onto the canvas, framed, with the Camera tool
   model.cam = m3Frame(E, model.cam, M3_W / M3_H);
   const mats = E.meshes.flatMap(({ mat }) => [].concat(mat)).filter(Boolean), cols = new Set(mats.map((x) => x.color ? x.color.getHex() : 0));
   if (mats.some((x) => x.map || x.vertexColors) || cols.size > 1) model.style = "color"; // a model with textures or its own colours opens showing them
@@ -521,8 +526,17 @@ async function importModel(file, n = 0) {
   if (!join) { const i = layers.findIndex((l) => l.id === active); addLayer(name, true, i + 1, "paint"); L = cur(); } // its own layer: sketch on layers above it
   const k = join ? imgsOf(L).filter((x) => x.model).length : 0, r = cv.getBoundingClientRect();
   const [cx, cy] = toWorld(r.left + r.width / 2 + 28 * n + 60 * k, r.top + r.height / 2 + 28 * n + 40 * k);
-  const s0 = Math.min(r.width * 0.7 / view.s / M3_W, r.height * 0.7 / view.s / M3_H) * (join ? 0.8 : 1);
-  const im = { id: imgUid++, name, w: M3_W, h: M3_H, alpha: true, model, m: [s0, 0, 0, s0, cx - s0 * M3_W / 2, cy - s0 * M3_H / 2] };
+  let s0 = Math.min(r.width * 0.7 / view.s / M3_W, r.height * 0.7 / view.s / M3_H) * (join ? 0.8 : 1), at = [cx, cy];
+  /* a shape next to another shape: the same camera and picture scale, beside it and standing on the same ground, so the two
+     show their real sizes against each other (a GLB's units can't be trusted, so only shapes) */
+  const ref = join && model.gen ? imgsOf(L).filter((x) => x.model && x.model.gen && !x.model.scene).slice(-1)[0] : null, Er = ref && M3.cache.get(ref.model.mid);
+  if (ref && Er) {
+    model.cam = { ...ref.model.cam }; s0 = Math.hypot(ref.m[0], ref.m[1]); const ppm = M3_H / 2 / Math.tan(m3Fov(model.cam) / 2) / model.cam.dist * s0; /* canvas units per metre at the models' centres */
+    const hgt = (g) => { const p = m3ShapeFix(g.kind, g.p); return (g.kind === "sphere" ? p.d : p.h) / 1000; }, c = mPt(ref.m, [ref.w / 2, ref.h / 2]);
+    const hw = (g) => { const p = m3ShapeFix(g.kind, g.p); return (g.kind === "box" ? Math.hypot(p.w, p.d) : p.d) / 2000; }; /* half its width, turned any way */
+    at = [c[0] + (hw(ref.model.gen) + hw(model.gen) + 0.03) * ppm, c[1] + (hgt(ref.model.gen) - hgt(model.gen)) / 2 * ppm];
+  }
+  const im = { id: imgUid++, name, w: M3_W, h: M3_H, alpha: true, model, m: [s0, 0, 0, s0, at[0] - s0 * M3_W / 2, at[1] - s0 * M3_H / 2] };
   im.src = m3RenderNow(im);
   const from = imgCopy(L); imgsOf(L).push(im); push({ t: "imgs", layer: L.id, label: "add 3D model", from, to: imgCopy(L) });
   docVer++; pxSel = { layer: L.id, kind: "img", id: im.id }; syncToolbar(); setTool("camera"); layersPanel(); draw(); changed();
@@ -531,6 +545,83 @@ async function importModel(file, n = 0) {
 $("importModel").onclick = () => $("modelIn").click();
 $("modelIn").onchange = async (e) => { let n = 0; for (const f of [...e.target.files]) await importModel(f, n++); e.target.value = ""; };
 addEventListener("drop", async (e) => { const fs = [...(e.dataTransfer ? e.dataTransfer.files : [])].filter(isGlb); if (!fs.length) return; e.preventDefault(); e.stopImmediatePropagation(); let n = 0; for (const f of fs) await importModel(f, n++); }, true);
+
+// ── shape library: basic forms to sketch over, built from their sizes (mm, real scale), no file ──
+// A shape is a model like an imported GLB (camera, looks, grid, snapping, section, lock to grid), except that it keeps
+// its kind and sizes (model.gen) instead of the file, so drawings stay small and its sizes can be changed later (Camera
+// bar). Built in metres, as GLB files are, so shapes and imported models keep their real sizes against each other.
+// Turned forms are built from separate lathe runs where the profile has a corner: the corner stays crisp (and is drawn as
+// an edge) instead of being shaded round.
+const M3_SHAPES = {
+  box: { name: "Box", f: [["w", "W", 100], ["d", "D", 100], ["h", "H", 100]] },
+  cylinder: { name: "Cylinder", f: [["d", "Ø", 80], ["h", "H", 120]] },
+  sphere: { name: "Sphere", f: [["d", "Ø", 100]] },
+  cone: { name: "Cone", f: [["d", "Ø", 100], ["h", "H", 120]] },
+  bottle: { name: "Bottle", f: [["h", "H", 220], ["d", "Ø", 65], ["body", "body", 140], ["neck", "neck Ø", 28], ["neckL", "neck", 25]], tip: { body: "height of the straight body, before the shoulder", neckL: "length of the straight neck" } },
+  cup: { name: "Cup", f: [["h", "H", 95], ["d", "top Ø", 80], ["base", "base Ø", 60], ["wall", "wall", 3]] },
+};
+const m3ShapeDefaults = (kind) => Object.fromEntries(M3_SHAPES[kind].f.map(([k, , v]) => [k, v]));
+function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at least 1 mm; a neck narrower than the body, …)
+  const p = { ...m3ShapeDefaults(kind), ...p0 }; for (const k in p) p[k] = Math.max(1, Math.min(10000, +p[k] || 1));
+  if (kind === "bottle") { p.neck = Math.min(p.neck, p.d - 2); p.neckL = Math.min(p.neckL, p.h - 6); p.body = Math.min(p.body, p.h - p.neckL - 4); }
+  if (kind === "cup") p.wall = Math.min(p.wall, Math.min(p.d, p.base) / 2 - 1, p.h - 1);
+  return p;
+}
+function m3Shape(THREE, gen) {
+  const p = m3ShapeFix(gen.kind, gen.p), u = 0.001, mat = new THREE.MeshStandardMaterial({ color: 0xd9d5cd, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
+  const g = new THREE.Group(), add = (geo) => { g.add(new THREE.Mesh(geo, mat)); };
+  const lathe = (...runs) => { for (const r of runs) add(new THREE.LatheGeometry(r.map(([x, y]) => new THREE.Vector2(x * u, y * u)), 72)); };
+  const arc = (cx, cy, rad, a0, a1, n) => Array.from({ length: n + 1 }, (_, i) => { const a = a0 + (a1 - a0) * i / n; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; });
+  switch (gen.kind) {
+    case "box": add(new THREE.BoxGeometry(p.w * u, p.h * u, p.d * u)); break;
+    case "sphere": add(new THREE.SphereGeometry(p.d / 2 * u, 72, 36)); break;
+    case "cylinder": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [r, p.h]], [[r, p.h], [0, p.h]]); break; }
+    case "cone": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [0, p.h]]); break; }
+    case "bottle": { // a round base, the straight body, an S-shaped shoulder (upright at both ends) into the neck, a flat top
+      const r = p.d / 2, rn = p.neck / 2, f = Math.min(6, r * 0.2, p.body / 3), y0 = p.body, y1 = p.h - p.neckL, sh = [];
+      for (let i = 1; i <= 24; i++) { const t = i / 24; sh.push([rn + (r - rn) * (1 + Math.cos(Math.PI * t)) / 2, y0 + (y1 - y0) * t]); }
+      lathe([[0, 0], ...arc(r - f, f, f, -Math.PI / 2, 0, 8), [r, y0], ...sh, [rn, p.h]], [[rn, p.h], [0, p.h]]); break;
+    }
+    case "cup": { // a solid wall with a flat rim, tapered from the base to the top
+      const rt = p.d / 2, rb = p.base / 2, w = p.wall, ri = rt - w, rbi = Math.max(0.5, rb - w + (rt - rb) * w / p.h);
+      lathe([[0, 0], [rb, 0]], [[rb, 0], [rt, p.h]], [[rt, p.h], [ri, p.h]], [[ri, p.h], [rbi, w]], [[rbi, w], [0, w]]); break;
+    }
+    default: throw new Error(`unknown shape “${gen.kind}”`);
+  }
+  return g;
+}
+const m3ShapeName = (gen) => (M3_SHAPES[gen.kind] || { name: "Shape" }).name;
+const m3ShapeSize = (gen) => { const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p); return S ? S.f.map(([k, l]) => `${l} ${+p[k].toFixed(1)}`).join(" · ") + " mm" : ""; };
+async function insertShape(kind, n = 0) {
+  if (!M3_SHAPES[kind]) return; const name = M3_SHAPES[kind].name;
+  try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
+  const model = m3NewModel({ gen: { kind, p: m3ShapeDefaults(kind) } });
+  let E; try { E = await m3Entry(model); } catch (e) { toast(`${name} couldn't be built (${e.message}).`); return; }
+  const L = cur(); if (isModelLayer(L)) for (const x of imgsOf(L)) if (x.model && x.model.gen) try { await m3Entry(x.model); } catch {} /* (a drawing just opened: the shapes beside it, to match their scale) */
+  m3AddModel(model, E, name, n);
+}
+// the sizes of the shape the Camera works on, in the Camera bar: each change is one undo step (a new model, so undo brings the old one back)
+function m3ShapeUI(T) {
+  const box = $("camShape"), gen = T && T.im.model && T.im.model.gen; if (!box) return;
+  const key = gen ? `${T.im.id}:${gen.kind}:${JSON.stringify(gen.p)}` : ""; if (box.dataset.key === key) return; box.dataset.key = key; box.innerHTML = "";
+  if (!gen || !M3_SHAPES[gen.kind]) return; const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p);
+  for (const [k, l] of S.f) {
+    const lab = document.createElement("label"); lab.title = `${S.name}: ${(S.tip && S.tip[k]) || l} in mm (real size). Enter or leave the field to apply; ⌘Z undoes it.`;
+    const inp = document.createElement("input"); Object.assign(inp, { type: "number", inputmode: "decimal", min: "1", step: "1", value: String(+p[k].toFixed(1)) }); inp.style.width = "52px";
+    inp.onchange = () => { const v = parseFloat(inp.value); if (!(v > 0)) { box.dataset.key = ""; m3ShapeUI(m3Target()); return; } m3ShapeSet(k, v); };
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") inp.blur(); }; /* (typing a size must not trigger tool shortcuts) */
+    lab.append(`${l} `, inp); box.append(lab);
+  }
+  box.append(" mm");
+}
+async function m3ShapeSet(k, v) {
+  const T = m3Target(); if (!T || !T.im.model.gen) return; const m0 = T.im.model; if (m0.lock) { m3Locked(); return; }
+  const gen = { kind: m0.gen.kind, p: m3ShapeFix(m0.gen.kind, { ...m0.gen.p, [k]: v }) }, nm = { ...m0, gen, mid: m3Uid() };
+  try { await m3Lib(); await m3Entry(nm); } catch (e) { toast(`The shape couldn't be built (${e.message}).`); return; }
+  const S = M3_SHAPES[gen.kind], lbl = (S.f.find((f) => f[0] === k) || [k, k])[1];
+  await m3Change(`${S.name} ${lbl} ${+gen.p[k].toFixed(1)} mm`, (m) => ({ ...m, gen, mid: nm.mid }), T);
+  $("camShape").dataset.key = ""; m3ShapeUI(m3Target());
+}
 
 // ── which model the Camera works on: the one tapped, the selected image, else the top model on the active layer ──
 function m3Target(wx, wy) {
@@ -672,7 +763,8 @@ function camUI() {
   const T = m3Target(), m = T && T.im.model;
   for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene"]) $(id).disabled = !m;
   for (const b of $("camViews").children) b.disabled = !m;
-  if (!m) { $("camInfo").textContent = "import a 3D model (Menu)"; return; }
+  try { m3ShapeUI(T); } catch {}
+  if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; return; }
   $("camPersp").classList.toggle("on", m.cam.proj !== "ortho" && m.cam.proj !== "p2"); $("camP2").classList.toggle("on", m.cam.proj === "p2"); $("camOrtho").classList.toggle("on", m.cam.proj === "ortho");
   const lens = $("camLens"), lv = String(Math.round(m.cam.lens)); if (![...lens.options].some((o) => o.value === lv)) lens.add(new Option(`${lv} mm`, lv)); lens.value = lv; lens.disabled = m.cam.proj === "ortho";
   $("camStyle").value = m.style || "clay"; $("camLock").checked = !!m.lock; $("camScene").checked = !!m.scene;

@@ -103,6 +103,16 @@
   popMenu.append(mi("Drawings…", () => { closePop(); libShow(); }), mi("New drawing", () => { closePop(); libNew(); }), hr());
   for (const [id, k] of [["open", "⌘O"], ["save", "⌘S"], ["export", ""], ["importImg", ""], ["importModel", ""]]) { const b = move(id, popMenu); b.classList.add("uimi"); if (k) b.insertAdjacentHTML("beforeend", `<span class="k">${k}</span>`); }
   $("importImg").firstChild.textContent = "Import image…";
+  { /* 3D shapes to sketch over (model3d.js builds them): a small picker, each shape at its real size, sizes editable in the Camera bar */
+    const popShapes = pop("uiPopShapes", "3D shapes"), G = el("div", { class: "uiShapes" }); popShapes.appendChild(G);
+    const ico = { box: "M6 11l10-5 10 5v11l-10 5-10-5zM6 11l10 5 10-5M16 16v11", cylinder: "M7 9a9 3.5 0 0 0 18 0a9 3.5 0 0 0-18 0v15a9 3.5 0 0 0 18 0V9", sphere: "M5 16a11 11 0 1 0 22 0a11 11 0 1 0-22 0M5 16a11 4 0 0 0 22 0", cone: "M16 4L7 24a9 3.5 0 0 0 18 0L16 4", bottle: "M13 3h6v6c0 3 5 4 5 9v9a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-9c0-5 5-6 5-9z", cup: "M7 7h18l-3 21H10zM7 7a9 2.5 0 0 0 18 0" };
+    for (const k of Object.keys(ico)) {
+      const nm = (typeof M3_SHAPES !== "undefined" && M3_SHAPES[k] || { name: k }).name;
+      const b = el("button", { class: "uiShape", title: `Insert a ${nm.toLowerCase()} at real size (mm) on its own 3D layer; change its sizes in the Camera bar` }, `<svg viewBox="0 0 32 32" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="${ico[k]}"/></svg><span>${nm}</span>`);
+      b.onclick = () => { closePop(); if (typeof insertShape === "function") insertShape(k); }; G.appendChild(b);
+    }
+    popMenu.insertBefore(mi("Insert 3D shape…", () => setTimeout(() => openPop(popShapes, bMenu))), $("importModel").nextSibling);
+  }
   popMenu.append(hr());
   for (const [id, k] of [["cbCopy", "⌘C"], ["cbCut", "⌘X"], ["cbPaste", "⌘V"], ["cbDup", "⌘D"]]) { const b = move(id, popMenu); b.classList.add("uimi"); b.insertAdjacentHTML("beforeend", `<span class="k">${k}</span>`); }
   { const b = move("clear", popMenu); b.classList.add("uimi", "warn"); b.textContent = "Clear drawing…"; } /* (with the edit commands; it asks first) */
