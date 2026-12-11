@@ -281,7 +281,7 @@ function m3Env(THREE, R) { // a soft studio round the objects, only for reflecti
 }
 function m3Acc(THREE, w, h) { // the render targets for averaging (half floats: many passes add up without banding) and the two quads
   const A = M3.acc; if (A && A.w === w && A.h === h) return A;
-  if (A) { A.pass.dispose(); A.sum.dispose(); }
+  if (A) for (const k of ["pass", "sum", "n", "s", "id"]) if (A[k]) A[k].dispose();
   const o = { type: THREE.HalfFloatType, stencilBuffer: true }, Q = M3.accQ || (M3.accQ = (() => {
     const vs = "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", geo = new THREE.PlaneGeometry(2, 2);
     const add = new THREE.ShaderMaterial({ uniforms: { t: { value: null }, k: { value: 1 } }, vertexShader: vs, fragmentShader: "uniform sampler2D t; uniform float k; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv) * k; }",
@@ -302,17 +302,17 @@ function m3Shade(S, m, scale, g) {
   mat.envMap = env; mat.clippingPlanes = planes;
   for (const { o } of E.meshes) { o.material = mat; o.castShadow = o.receiveShadow = true; }
   for (const e of E.edges) e.visible = false; E.silLine.visible = false;
-  R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFShadowMap; /* (PCF: each light's own blur radius) */
+  R.shadowMap.enabled = true; R.shadowMap.type = THREE.VSMShadowMap; /* (VSM: each light's own smooth blur; PCF goes blocky when blurred wide) */
   /* the sun's direction: around the view (the camera's level right and back), then up by its height */
   const rh = new V().setFromMatrixColumn(C.matrixWorld, 0).setY(0); if (rh.lengthSq() < 1e-8) rh.set(1, 0, 0); rh.normalize();
   const bh = new V(-rh.z, 0, rh.x), az = sun.az * DEG, el = Math.max(1, Math.min(90, sun.el)) * DEG;
   const dir = rh.clone().multiplyScalar(Math.sin(az) * Math.cos(el)).addScaledVector(bh, Math.cos(az) * Math.cos(el)).add(new V(0, Math.sin(el), 0)).normalize();
   const t1 = new V().crossVectors(dir, Math.abs(dir.y) > 0.99 ? new V(1, 0, 0) : new V(0, 1, 0)).normalize(), t2 = new V().crossVectors(dir, t1);
   const hc = -E.floor, light = (k, rad) => { /* a shadow-casting light whose shadow box holds the model and its shadow on the ground */
-    const L = new THREE.DirectionalLight(0xffffff, k); L.castShadow = true; L.shadow.mapSize.set(sz, sz); L.shadow.bias = -0.0005; L.shadow.normalBias = Rr * 0.004; L.shadow.radius = rad * sz / 2048;
+    const L = new THREE.DirectionalLight(0xffffff, k); L.castShadow = true; L.shadow.mapSize.set(sz, sz); L.shadow.bias = -0.0005; L.shadow.normalBias = Rr * 0.004; L.shadow.radius = rad * sz / 2048; L.shadow.blurSamples = 12;
     const c = L.shadow.camera; c.left = c.bottom = -Rr * 1.05; c.right = c.top = Rr * 1.05; c.near = Rr * 0.5; scene.add(L, L.target); return L;
   };
-  const Ls = light(2.7, 1.5), Lk = light(0.9, 16), /* the sky's shadows blurred wide: a smooth pool, not separate blots */ hemi = new THREE.HemisphereLight(0xffffff, 0x8f8a80, 0.32); scene.add(hemi);
+  const Ls = light(2.7, 2), Lk = light(0.9, 48), /* the sky's shadows blurred wide: a smooth pool, not separate blots */ hemi = new THREE.HemisphereLight(0xffffff, 0x8f8a80, 0.32); scene.add(hemi);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ color: 0x1c1a17, opacity: 0.55 }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = E.floor; ground.scale.setScalar(Rr * 40); ground.receiveShadow = true; scene.add(ground);
   const aim = (L, d) => { L.position.copy(d).multiplyScalar(Rr * 2); L.target.position.set(0, 0, 0); L.shadow.camera.far = Rr * 3 + (hc + Rr) / Math.max(0.05, d.y) + Rr; L.shadow.camera.updateProjectionMatrix(); };
@@ -326,9 +326,159 @@ function m3Shade(S, m, scale, g) {
     R.setRenderTarget(A.pass); R.clear(); R.render(scene, C);
     R.setRenderTarget(A.sum); R.autoClear = false; R.render(A.Q.sAdd, A.Q.cam); R.autoClear = true;
   }
-  R.setRenderTarget(null); R.clear(); A.Q.out.uniforms.t.value = A.sum.texture; R.render(A.Q.sOut, A.Q.cam); g.drawImage(R.domElement, 0, 0);
+  let lab = null;
+  if (m.values) lab = m3ZonePass(S, m, A, { Ls, Lk, hemi, ground, dir, aim }); /* value steps or named zones instead of the full shading */
+  else { R.setRenderTarget(null); R.clear(); A.Q.out.uniforms.t.value = A.sum.texture; R.render(A.Q.sOut, A.Q.cam); }
+  g.drawImage(R.domElement, 0, 0);
+  if (lab) m3Labels(g, lab, w, h);
+  if (m.cons) m3Construct(S, g, dir);
   scene.remove(Ls, Ls.target, Lk, Lk.target, hemi, ground); Ls.dispose(); Lk.dispose(); ground.geometry.dispose(); ground.material.dispose();
   for (const { o } of E.meshes) o.castShadow = o.receiveShadow = false;
+}
+// ── study views on the shaded look: value steps, named zones (a value plan) and the shadow construction ──
+// Zones come from the form, not from how bright the picture is: each pixel's surface direction against the sun (from a
+// normal pass), whether the sun reaches it (a hard-shadow pass) and the ground's shadow. 3 and 5 values merge the zones.
+const M3_ZONES = ["", "highlight", "light", "halftone", "core shadow", "reflected light", "cast shadow", "occlusion shadow"];
+const M3_TONES = { //  –   high  light half  core  refl  cast  occl  (sRGB grey)
+  zones: [0, 0.99, 0.86, 0.68, 0.27, 0.46, 0.36, 0.17],
+  5: [0, 0.9, 0.9, 0.68, 0.28, 0.48, 0.37, 0.37],
+  3: [0, 0.92, 0.92, 0.64, 0.33, 0.33, 0.33, 0.33],
+};
+function m3ZoneQ(THREE) { // the quad that sorts pixels into zones: as tones (onto the canvas) or as zone numbers (to find label spots)
+  if (M3.zoneQ) return M3.zoneQ;
+  const mat = new THREE.ShaderMaterial({ uniforms: { tN: { value: null }, tS: { value: null }, tA: { value: null }, Lv: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() }, tone: { value: new Array(8).fill(0) }, idOut: { value: 0 } },
+    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", blending: THREE.NoBlending, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D tN, tS, tA; uniform vec3 Lv; uniform vec2 px; uniform float tone[8]; uniform float idOut; varying vec2 vUv;
+      int zone(vec2 uv, out float cov) {
+        vec4 n4 = texture2D(tN, uv); cov = clamp(n4.a, 0.0, 1.0);
+        if (n4.a > 0.5) {
+          vec3 n = normalize(n4.rgb / n4.a * 2.0 - 1.0); float d = dot(n, Lv); vec4 s4 = texture2D(tS, uv); float s = s4.r / max(s4.a, 1e-4);
+          if (d > 0.08) { if (s < 0.5 * d) return 6; if (d > 0.93) return 1; if (d > 0.45) return 2; return 3; }
+          return d > -0.35 ? 4 : 5;
+        }
+        float a = texture2D(tA, uv).a; cov = 1.0; if (a < 0.2) return 0;
+        for (int i = 1; i <= 6; i++) if (texture2D(tN, uv + vec2(0.0, px.y * float(i) * 2.0)).a > 0.5) return 7; /* the object just above: where it meets the ground */
+        return 6;
+      }
+      void main() {
+        float cov; int z = zone(vUv, cov);
+        if (idOut > 0.5) { gl_FragColor = vec4(float(z) / 16.0, 0.0, 0.0, 1.0); return; }
+        if (z == 0) { gl_FragColor = vec4(0.0); return; }
+        float t = tone[0]; for (int i = 1; i < 8; i++) if (i == z) t = tone[i];
+        gl_FragColor = vec4(vec3(t, t * 0.985, t * 0.96) * cov, cov);
+      }` });
+  const s = new THREE.Scene(); s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
+  return (M3.zoneQ = { mat, s });
+}
+function m3ZonePass(S, m, A, sh) { // after the shaded passes: the normal and hard-shadow passes, then the zones onto the canvas; → label spots
+  const { THREE, R, scene, C, E, w, h, planes } = S, { Ls, Lk, hemi, ground, dir, aim } = sh, Z = m3ZoneQ(THREE);
+  const rt = (k, o) => A[k] || (A[k] = new THREE.WebGLRenderTarget(o.w || w, o.h || h, o.t));
+  const tN = rt("n", { t: { type: THREE.HalfFloatType, samples: 4 } }), tS = rt("s", { t: { type: THREE.HalfFloatType, samples: 4 } });
+  const nrm = E.zNrm || (E.zNrm = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide })), lam = E.zLam || (E.zLam = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
+  nrm.clippingPlanes = lam.clippingPlanes = planes;
+  ground.visible = hemi.visible = Lk.visible = false; Ls.intensity = Math.PI; aim(Ls, dir); /* (a Lambert surface lit by π shows n·l) */
+  R.setClearColor(0x000000, 0);
+  for (const { o } of E.meshes) o.material = lam; R.setRenderTarget(tS); R.clear(); R.render(scene, C);
+  for (const { o } of E.meshes) o.material = nrm; R.setRenderTarget(tN); R.clear(); R.render(scene, C);
+  ground.visible = hemi.visible = Lk.visible = true;
+  const U = Z.mat.uniforms; U.tN.value = tN.texture; U.tS.value = tS.texture; U.tA.value = A.sum.texture; U.Lv.value.copy(dir).transformDirection(C.matrixWorldInverse); U.px.value.set(1 / w, 1 / h); U.tone.value = M3_TONES[m.values] || M3_TONES.zones;
+  U.idOut.value = 0; R.setRenderTarget(null); R.clear(); R.render(Z.s, A.Q.cam);
+  if (m.values !== "zones") return null;
+  const iw = 256, ih = Math.round(256 * h / w), tI = rt("id", { w: iw, h: ih, t: {} }), buf = new Uint8Array(iw * ih * 4);
+  U.px.value.set(1 / iw, 1 / ih); U.idOut.value = 1; R.setRenderTarget(tI); R.render(Z.s, A.Q.cam); R.readRenderTargetPixels(tI, 0, 0, iw, ih, buf); R.setRenderTarget(null); U.idOut.value = 0;
+  const id = new Uint8Array(iw * ih); for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) id[(ih - 1 - y) * iw + x] = Math.round(buf[(y * iw + x) * 4] / 255 * 16);
+  const spots = [];
+  for (let z = 1; z < 8; z++) { /* the point deepest inside each zone (furthest from its edge): where its label points */
+    const D = new Float32Array(iw * ih); let n = 0;
+    for (let i = 0; i < D.length; i++) if (id[i] === z) { D[i] = 1e9; n++; }
+    if (n < 6) continue;
+    const at = (x, y) => x < 0 || y < 0 || x >= iw || y >= ih ? 0 : D[y * iw + x];
+    for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) { const i = y * iw + x; if (D[i]) D[i] = Math.min(D[i], at(x - 1, y) + 1, at(x, y - 1) + 1, at(x - 1, y - 1) + 1.4, at(x + 1, y - 1) + 1.4); }
+    let best = -1, bi = 0;
+    for (let y = ih - 1; y >= 0; y--) for (let x = iw - 1; x >= 0; x--) { const i = y * iw + x; if (D[i]) { D[i] = Math.min(D[i], at(x + 1, y) + 1, at(x, y + 1) + 1, at(x + 1, y + 1) + 1.4, at(x - 1, y + 1) + 1.4); if (D[i] > best) { best = D[i]; bi = i; } } }
+    spots.push({ z, x: ((bi % iw) + 0.5) / iw * w, y: (Math.floor(bi / iw) + 0.5) / ih * h });
+  }
+  let cx = 0, cn = 0; for (let i = 0; i < id.length; i++) if (id[i] >= 1 && id[i] <= 5) { cx += i % iw; cn++; }
+  return { spots, cx: cn ? cx / cn / iw * w : w / 2 };
+}
+function m3Labels(g, L, w, h) { // each zone's name beside the picture's objects, a leader line to its spot
+  const fs = Math.max(9, Math.round(h * 0.022)), lw = Math.max(1, h / 900), gap = fs * 1.5;
+  g.save(); g.font = `600 ${fs}px system-ui, -apple-system, sans-serif`; g.textBaseline = "middle"; g.lineJoin = "round";
+  for (const side of [-1, 1]) {
+    const S = L.spots.filter((s) => (s.x < L.cx ? -1 : 1) === side).sort((a, b) => a.y - b.y);
+    const xs = S.length ? (side < 0 ? Math.min(...S.map((s) => s.x)) : Math.max(...S.map((s) => s.x))) + side * h * 0.1 : 0;
+    let y0 = -1e9; for (const s of S) { s.ly = Math.max(s.y, y0 + gap); y0 = s.ly; }
+    const over = S.length ? S[S.length - 1].ly - (h - fs) : 0; if (over > 0) for (const s of S) s.ly -= over;
+    for (const s of S) {
+      const t = M3_ZONES[s.z], tw = g.measureText(t).width, lx = Math.max(4, Math.min(w - tw - 4, side < 0 ? xs - tw : xs)), ex = side < 0 ? lx + tw + fs * 0.3 : lx - fs * 0.3;
+      g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = lw * 4; g.beginPath(); g.moveTo(s.x, s.y); g.lineTo(ex, s.ly); g.stroke();
+      g.strokeStyle = "#2a2724"; g.lineWidth = lw; g.beginPath(); g.moveTo(s.x, s.y); g.lineTo(ex, s.ly); g.stroke();
+      g.fillStyle = "#2a2724"; g.beginPath(); g.arc(s.x, s.y, lw * 2.6, 0, 7); g.fill();
+      g.strokeStyle = "rgba(255,255,255,0.92)"; g.lineWidth = fs * 0.3; g.strokeText(t, lx, s.ly); g.fillText(t, lx, s.ly);
+    }
+  }
+  g.restore();
+}
+// The shadow construction, as it is drawn by hand with a sun (parallel rays): the rays converge at the light's vanishing
+// point, their footprints on the ground at the shadow's vanishing point on the horizon. Through each key point (a box's
+// top corners, a turned form's top centre, a sphere's centre) a ray, through the point below it on the ground a line to
+// the shadow vanishing point: where they cross is its shadow. The shadow outlines are the form projected along the rays.
+function m3Construct(S, g, dir) {
+  const { THREE, C, E, w, h } = S, V = THREE.Vector3, PV = new THREE.Matrix4().multiplyMatrices(C.projectionMatrix, C.matrixWorldInverse), fy = E.floor;
+  const hp = (x, y, z, wv) => { const v = new THREE.Vector4(x, y, z, wv).applyMatrix4(PV); return [(v.x + v.w) / 2 * w, (v.w - v.y) / 2 * h, v.w]; }; /* homogeneous picture point */
+  const pt = (p) => { const q = hp(p.x, p.y, p.z, 1); return [q[0] / q[2], q[1] / q[2]]; };
+  const fin = (q) => Math.abs(q[2]) > 1e-6 * (Math.abs(q[0]) + Math.abs(q[1]) + 1e-9) ? [q[0] / q[2], q[1] / q[2]] : null; /* (null: at infinity, the lines are parallel) */
+  const lvpH = hp(dir.x, dir.y, dir.z, 0), hz = Math.hypot(dir.x, dir.z) > 1e-3, svpH = hz ? hp(-dir.x, 0, -dir.z, 0) : null, lvp = fin(lvpH), svp = svpH && fin(svpH);
+  const shadowOf = (p) => p.clone().addScaledVector(dir, -(p.y - fy) / dir.y);
+  const inPic = (p) => !!p && p[0] > -w * 0.02 && p[0] < w * 1.02 && p[1] > -h * 0.02 && p[1] < h * 1.02;
+  const lw = Math.max(1, h / 800), RAY = "#c4462a", GRD = "#2f64a8";
+  g.save(); g.lineCap = "round";
+  const line = (pts, col, dash, wd = lw) => { g.strokeStyle = col; g.lineWidth = wd; g.setLineDash(dash ? [lw * 7, lw * 5] : []); g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.stroke(); };
+  const span = (a, b, vp) => { /* the line through a and b, from whichever of a, b and its vanishing point is furthest to the other end */
+    if (!vp) { const d = [b[0] - a[0], b[1] - a[1]]; return [[a[0] - d[0] * 0.15, a[1] - d[1] * 0.15], [b[0] + d[0] * 0.15, b[1] + d[1] * 0.15]]; }
+    const d = [b[0] - a[0], b[1] - a[1]], L2 = d[0] * d[0] + d[1] * d[1] || 1, t = ((vp[0] - a[0]) * d[0] + (vp[1] - a[1]) * d[1]) / L2;
+    const far = !inPic(vp), te = far ? (t > 1 ? Math.min(t, 1.6) : Math.max(t, -0.6)) : t, t0 = Math.min(0, 1, te), t1 = Math.max(0, 1, te), P = (k) => [a[0] + d[0] * k, a[1] + d[1] * k];
+    const out = [P(t0), P(t1)]; if (far && Math.abs(te - t) > 1e-6) out.arrow = te > 1 ? 1 : 0; /* (its vanishing point is off the picture: an arrow points on toward it) */
+    return out;
+  };
+  const arrow = (seg, col) => { if (seg.arrow == null) return; const e = seg[seg.arrow], o = seg[1 - seg.arrow], L = Math.hypot(e[0] - o[0], e[1] - o[1]) || 1, ux = (e[0] - o[0]) / L, uy = (e[1] - o[1]) / L, k = lw * 7;
+    g.setLineDash([]); g.fillStyle = col; g.beginPath(); g.moveTo(e[0] + ux * k, e[1] + uy * k); g.lineTo(e[0] - uy * k * 0.5, e[1] + ux * k * 0.5); g.lineTo(e[0] + uy * k * 0.5, e[1] - ux * k * 0.5); g.fill(); };
+  const dot = (p, col, r = lw * 3.2) => { g.fillStyle = col; g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fill(); };
+  const label = (t, p, col) => { const fs = Math.max(9, Math.round(h * 0.02)); g.font = `600 ${fs}px system-ui, -apple-system, sans-serif`; g.textBaseline = "bottom"; g.setLineDash([]); g.lineWidth = fs * 0.3; g.strokeStyle = "rgba(255,255,255,0.92)"; g.strokeText(t, p[0] + fs * 0.4, p[1] - fs * 0.3); g.fillStyle = col; g.fillText(t, p[0] + fs * 0.4, p[1] - fs * 0.3); };
+  /* the horizon: through the vanishing points of two level directions (none in Ortho: it is at infinity) */
+  const h1 = hp(1, 0, 0, 0), h2 = hp(0, 0, 1, 0), Lh = [h1[1] * h2[2] - h1[2] * h2[1], h1[2] * h2[0] - h1[0] * h2[2], h1[0] * h2[1] - h1[1] * h2[0]];
+  if (Math.abs(Lh[1]) > 1e-9 * (Math.abs(Lh[0]) + Math.abs(Lh[2]))) { const y = (x) => -(Lh[0] * x + Lh[2]) / Lh[1]; const ym = y(w / 2);
+    if (ym < 0 || ym > h) label(ym < 0 ? "horizon ↑ above the picture" : "horizon ↓ below the picture", [lw * 6, ym < 0 ? h * 0.04 : h - lw * 6], "#6b665e");
+    else { line([[0, y(0)], [w, y(w)]], "#4f4b45", false, lw * 1.4); label("horizon", [lw * 6, y(lw * 6)], "#6b665e"); } }
+  if (dir.y <= 0.02) { g.restore(); return; } /* (the sun at or below the horizon casts no shadow on the ground) */
+  /* the parts: each study object, else the whole model; their key points and shadow outlines */
+  const parts = []; E.root.traverse((o) => { if (o.userData && o.userData.part && o.userData.part !== "study") parts.push(o); });
+  if (!parts.length) parts.push(E.root);
+  for (const P of parts) {
+    const vs = [], keys = []; P.updateMatrixWorld(true);
+    P.traverse((o) => { if (!o.isMesh || !o.geometry || !o.geometry.getAttribute("position")) return; const pa = o.geometry.getAttribute("position"), st = Math.max(1, Math.floor(pa.count / 3000)); for (let i = 0; i < pa.count; i += st) vs.push(new V().fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld)); });
+    if (!vs.length) continue;
+    const inv = new THREE.Matrix4().copy(P.matrixWorld).invert(), lb = new THREE.Box3(); for (const v of vs) lb.expandByPoint(v.clone().applyMatrix4(inv)); /* its own box, turned with it */
+    const L = (x, y, z) => new V(x, y, z).applyMatrix4(P.matrixWorld), k = P.userData.part;
+    if (k === "box") for (const [x, z] of [[0, 0], [1, 0], [1, 1], [0, 1]]) keys.push(L(x ? lb.max.x : lb.min.x, lb.max.y, z ? lb.max.z : lb.min.z));
+    else if (k === "sphere") { const c = new V(); lb.getCenter(c); keys.push(L(c.x, c.y, c.z)); }
+    else { const c = new V(); lb.getCenter(c); keys.push(L(c.x, lb.max.y, c.z)); }
+    /* the shadow outline: every point along the rays onto the ground, the hull of those (the shape's base included) */
+    const gp = vs.map((v) => (v.y - fy < 1e-5 ? v : shadowOf(v))).map((v) => [v.x, v.z]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+    for (const p of gp) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = gp.length - 1; i >= 0; i--) { const p = gp[i]; while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    const hull = lo.slice(0, -1).concat(up.slice(0, -1)).map(([x, z]) => pt(new V(x, fy, z)));
+    if (hull.length > 2) line([...hull, hull[0]], RAY, false, lw * 1.3);
+    for (const T of keys) {
+      const B = new V(T.x, fy, T.z), Sx = shadowOf(T), t = pt(T), b = pt(B), s = pt(Sx);
+      const r1 = span(t, s, lvp); line(r1, RAY, true); arrow(r1, RAY); if (hz) { const r2 = span(b, s, svp); line(r2, GRD, true); arrow(r2, GRD); }
+      dot(t, RAY, lw * 2.4); dot(b, GRD, lw * 2.4); dot(s, RAY);
+    }
+  }
+  if (inPic(lvp)) { dot(lvp, RAY, lw * 5); label("light VP", lvp, RAY); }
+  if (inPic(svp)) { dot(svp, GRD, lw * 5); label("shadow VP", svp, GRD); }
+  g.restore();
 }
 function m3RenderNow(im, scale = 1) { // → a canvas with the model as the camera sees it; full size also finds its snap points
   const S = m3Setup(im, scale), { R, scene, C, E, w, h } = S, st = im.model.style || "clay";
@@ -476,7 +626,7 @@ function m3SceneSync() {
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneNorm(im); // (a turned picture from before: the model turns instead)
       if (!m3SceneView(im)) continue; // (no usable perspective grid now: it keeps its last picture)
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneFit(im); // (not while the picture itself is being dragged: after)
-      const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap, m.sun, m.mat]) + (half ? "h" : "");
+      const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap, m.sun, m.mat, m.values, m.cons]) + (half ? "h" : "");
       if (im._scKey === key) continue;
       try { im.src = m3RenderNow(im, half ? 0.5 : 1); if (!half) im.data = null; im._scKey = key; docVer++; } catch (e) { console.warn("3D scene:", e); }
     }
@@ -627,7 +777,12 @@ const M3_SHAPES = {
   sphere: { name: "Sphere", f: [["d", "Ø", 100]] },
   cone: { name: "Cone", f: [["d", "Ø", 100], ["h", "H", 120]] },
   bottle: { name: "Bottle", f: [["h", "H", 220], ["d", "Ø", 65], ["body", "body", 140], ["neck", "neck Ø", 28], ["neckL", "neck", 25]], tip: { body: "height of the straight body, before the shoulder", neckL: "length of the straight neck" } },
-  cup: { name: "Cup", f: [["h", "H", 95], ["d", "top Ø", 80], ["base", "base Ø", 60], ["wall", "wall", 3]] },
+  flask: { name: "Water bottle", f: [["h", "H", 250], ["d", "Ø", 72], ["cap", "cap Ø", 50], ["capH", "cap H", 40], ["dome", "dome", 0, { n: true, min: 0, max: 1 }]], tip: { cap: "cap diameter", capH: "cap height", dome: "0: a cylindrical cap, 1: a domed cap" } },
+  cup: { name: "Cup", f: [["h", "H", 95], ["d", "top Ø", 80], ["base", "base Ø", 60], ["wall", "wall", 3], ["handle", "handle", 0, { n: true, min: 0, max: 1 }]], tip: { handle: "1: a mug handle, 0: none" } },
+  bowl: { name: "Bowl", f: [["d", "Ø", 160], ["h", "H", 70], ["base", "foot Ø", 70], ["wall", "wall", 4]] },
+  dryer: { name: "Hair dryer", f: [["l", "L", 210], ["d", "Ø", 75], ["nozzle", "nozzle Ø", 45], ["handle", "handle", 160]], tip: { l: "barrel length", d: "barrel diameter", handle: "grip length" } },
+  drill: { name: "Power drill", f: [["l", "L", 190], ["h", "H", 240], ["chuck", "chuck Ø", 40], ["bat", "battery H", 70]], tip: { l: "length, back to chuck", h: "height, battery to top" } },
+  mower: { name: "Robot mower", f: [["l", "L", 640], ["w", "W", 480], ["h", "H", 270], ["wheel", "wheel Ø", 230]], tip: { wheel: "rear drive wheel diameter" } },
   chair: { name: "Chair", f: [["h", "seat H", 450], ["w", "W", 450], ["d", "D", 420], ["back", "back H", 850], ["leg", "leg", 30]], tip: { h: "height of the seat top", back: "height of the backrest top", leg: "square leg size" } },
   room: { name: "Room", f: [["w", "W", 4000], ["d", "D", 3500], ["h", "H", 2600], ["wall", "wall", 120], ["doorW", "door W", 900, { min: 0 }], ["doorH", "door H", 2100, { min: 0 }], ["winW", "window W", 1500, { min: 0 }], ["winH", "window H", 1200, { min: 0 }], ["sill", "sill", 900, { min: 0 }], ["walls", "walls", 2, { n: true, min: 1, max: 3 }]],
     tip: { w: "inside width", d: "inside depth", h: "inside height", doorW: "door width, in the left wall (0: no door)", doorH: "door height", winW: "window width, in the back wall (0: no window)", winH: "window height", sill: "height of the window sill above the floor", walls: "1: the back wall only, 2: back and left (a corner, open toward the camera), 3: back, left and right" } },
@@ -639,6 +794,11 @@ function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at le
   for (const [k, , , o = {}] of M3_SHAPES[kind].f) { const v = Math.max(o.min ?? 1, Math.min(o.max ?? 100000, Number.isFinite(+p[k]) ? +p[k] : 1)); p[k] = o.n ? Math.round(v) : v; }
   if (kind === "bottle") { p.neck = Math.min(p.neck, p.d - 2); p.neckL = Math.min(p.neckL, p.h - 6); p.body = Math.min(p.body, p.h - p.neckL - 4); }
   if (kind === "cup") p.wall = Math.min(p.wall, Math.min(p.d, p.base) / 2 - 1, p.h - 1);
+  if (kind === "flask") { p.cap = Math.min(p.cap, p.d - 4); p.capH = Math.min(p.capH, p.h * 0.4); p.h = Math.max(p.h, p.capH + (p.d - p.cap) / 2 + 30); }
+  if (kind === "bowl") { p.wall = Math.min(p.wall, p.h / 3, p.d / 8); p.base = Math.min(p.base, p.d - 4 * p.wall - 2); }
+  if (kind === "dryer") { p.nozzle = Math.min(p.nozzle, p.d - 6); p.handle = Math.max(p.handle, 60); p.l = Math.max(p.l, p.d * 1.2); }
+  if (kind === "drill") { p.chuck = Math.min(p.chuck, 70); p.bat = Math.min(p.bat, p.h * 0.4); p.h = Math.max(p.h, p.bat + 100); p.l = Math.max(p.l, 110); }
+  if (kind === "mower") { p.l = Math.max(p.l, 250); p.w = Math.max(p.w, 200); p.h = Math.max(p.h, 120); p.wheel = Math.min(p.wheel, p.h * 0.95); }
   if (kind === "chair") { p.leg = Math.min(p.leg, p.w / 3, p.d / 3, p.h / 3); p.back = Math.max(p.back, p.h + 40); }
   if (kind === "room") { p.doorW = Math.min(p.doorW, p.d - 200); p.doorH = Math.min(p.doorH, p.h - 50); p.winW = Math.min(p.winW, p.w - 200); p.winH = Math.min(p.winH, p.h - 100); p.sill = Math.min(p.sill, p.h - p.winH - 50); for (const k of ["doorW", "doorH", "winW", "winH", "sill"]) p[k] = Math.max(0, p[k]); }
   return p;
@@ -647,6 +807,21 @@ function m3Shape(THREE, gen) {
   const p = m3ShapeFix(gen.kind, gen.p), u = 0.001, mat = new THREE.MeshStandardMaterial({ color: 0xd9d5cd, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
   const g = new THREE.Group(), add = (geo) => { g.add(new THREE.Mesh(geo, mat)); };
   const lathe = (...runs) => { for (const r of runs) add(new THREE.LatheGeometry(r.map(([x, y]) => new THREE.Vector2(x * u, y * u)), 72)); };
+  const addm = (geo) => add(geo.scale(u, u, u)); /* (built in mm) */
+  const latheM = (pts, yc, x0, axisZ = false, at = null) => { /* a lathe run turned about the x axis (or the z axis, at a point), in mm */
+    const geo = new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 72);
+    if (axisZ) geo.rotateX(Math.PI / 2).translate(...at); else geo.rotateZ(-Math.PI / 2).translate(x0, yc, 0); addm(geo);
+  };
+  const rbox = (w, h, d, r, cr = r) => { /* a box w × h (its outline, corners rounded cr) × d deep, every edge rounded r, centred */
+    r = Math.max(0.5, Math.min(r, w / 2 - 0.5, h / 2 - 0.5, d / 2 - 0.5)); const iw = w - 2 * r, ih = h - 2 * r, c = Math.max(0.3, Math.min(cr - r, iw / 2 - 0.1, ih / 2 - 0.1)), S = new THREE.Shape();
+    S.moveTo(-iw / 2 + c, -ih / 2); S.lineTo(iw / 2 - c, -ih / 2); S.quadraticCurveTo(iw / 2, -ih / 2, iw / 2, -ih / 2 + c); S.lineTo(iw / 2, ih / 2 - c); S.quadraticCurveTo(iw / 2, ih / 2, iw / 2 - c, ih / 2);
+    S.lineTo(-iw / 2 + c, ih / 2); S.quadraticCurveTo(-iw / 2, ih / 2, -iw / 2, ih / 2 - c); S.lineTo(-iw / 2, -ih / 2 + c); S.quadraticCurveTo(-iw / 2, -ih / 2, -iw / 2 + c, -ih / 2);
+    const ex = new THREE.ExtrudeGeometry(S, { depth: Math.max(0.1, d - 2 * r), bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 8, curveSegments: 12 });
+    /* (an extrusion comes with flat-shaded faces: shared corners merged, its normals smoothed round the rounded edges) */
+    const pa = ex.getAttribute("position"), key = new Map(), pos = [], idx = [];
+    for (let i = 0; i < pa.count; i++) { const k = `${Math.round(pa.getX(i) * 1000)},${Math.round(pa.getY(i) * 1000)},${Math.round(pa.getZ(i) * 1000)}`; let j = key.get(k); if (j === undefined) { j = pos.length / 3; key.set(k, j); pos.push(pa.getX(i), pa.getY(i), pa.getZ(i)); } idx.push(j); }
+    ex.dispose(); const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals(); geo.center(); return geo;
+  };
   const arc = (cx, cy, rad, a0, a1, n) => Array.from({ length: n + 1 }, (_, i) => { const a = a0 + (a1 - a0) * i / n; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; });
   switch (gen.kind) {
     case "box": add(new THREE.BoxGeometry(p.w * u, p.h * u, p.d * u).translate(0, p.h / 2 * u, 0)); break; /* (every shape stands on y = 0: a study sets them on one ground) */
@@ -660,7 +835,54 @@ function m3Shape(THREE, gen) {
     }
     case "cup": { // a solid wall with a flat rim, tapered from the base to the top
       const rt = p.d / 2, rb = p.base / 2, w = p.wall, ri = rt - w, rbi = Math.max(0.5, rb - w + (rt - rb) * w / p.h);
-      lathe([[0, 0], [rb, 0]], [[rb, 0], [rt, p.h]], [[rt, p.h], [ri, p.h]], [[ri, p.h], [rbi, w]], [[rbi, w], [0, w]]); break;
+      lathe([[0, 0], [rb, 0]], [[rb, 0], [rt, p.h]], [[rt, p.h], [ri, p.h]], [[ri, p.h], [rbi, w]], [[rbi, w], [0, w]]);
+      if (p.handle) { const R = p.h * 0.28, y = p.h * 0.55, xr = rb + (rt - rb) * 0.55 - 1; addm(new THREE.TorusGeometry(R, Math.max(4, w * 1.6), 16, 32, Math.PI).rotateZ(-Math.PI / 2).scale(0.8, 1, 1).translate(xr, y, 0)); } /* a mug's C handle */
+      break;
+    }
+    case "flask": { // a reusable bottle: a straight body on a rounded foot, a round shoulder into a short neck, a cylindrical or domed cap
+      const r = p.d / 2, rc = p.cap / 2, rn = Math.max(1, rc - 2), f = Math.min(8, r * 0.25), sh = (r - rn) * 0.9, ys = p.h - p.capH, yb = Math.max(f + 2, ys - 3 - sh), n = 16;
+      const body = [[0, 0], ...arc(r - f, f, f, -Math.PI / 2, 0, 8), [r, yb]];
+      for (let i = 1; i <= n; i++) { const t = i / n * Math.PI / 2; body.push([rn + (r - rn) * Math.cos(t), yb + (ys - 3 - yb) * Math.sin(t)]); }
+      body.push([rn, ys]); lathe(body);
+      if (p.dome) { const sk = ys + p.capH * 0.45, dm = []; for (let i = 0; i <= 24; i++) { const t = i / 24 * Math.PI / 2; dm.push([rc * Math.cos(t), sk + (p.h - sk) * Math.sin(t)]); } lathe([[rn, ys], [rc, ys]], [[rc, ys], [rc, sk]], dm); }
+      else { const cf = Math.min(4, rc * 0.15); lathe([[rn, ys], [rc, ys]], [[rc, ys], [rc, p.h - cf], ...arc(rc - cf, p.h - cf, cf, 0, Math.PI / 2, 6), [0, p.h]]); }
+      break;
+    }
+    case "bowl": { // a rounded wall rising from a flat foot to an upright rim (a quarter ellipse), the same inside
+      const r = p.d / 2, rb = p.base / 2, w = p.wall, n = 24, q = (r0, r1, y0, y1) => Array.from({ length: n + 1 }, (_, i) => { const a = i / n * Math.PI / 2; return [r0 + (r1 - r0) * Math.sin(a), y0 + (y1 - y0) * (1 - Math.cos(a))]; });
+      const rbi = Math.max(0.5, rb - w), out = q(rb, r, 0, p.h), inn = q(rbi, r - w, w, p.h).reverse();
+      lathe([[0, 0], [rb, 0]], out, [[r, p.h], [r - w, p.h]], inn, [[rbi, w], [0, w]]); break;
+    }
+    case "dryer": { // a barrel (rounded back, tapering into the nozzle) on a grip leaning back, a grille ring and a switch
+      const r = p.d / 2, rn = p.nozzle / 2, L = p.l, t = 15 * DEG, top = [-L / 2 + L * 0.4, p.handle * Math.cos(t) + r * 0.3], dv = [-Math.sin(t), -Math.cos(t)];
+      const prof = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * Math.PI / 2; prof.push([r * Math.sin(a), r * 0.35 * (1 - Math.cos(a))]); }
+      prof.push([r, L * 0.6]); for (let i = 1; i <= 14; i++) { const k = i / 14; prof.push([rn + (r - rn) * (1 + Math.cos(Math.PI * k)) / 2, L * (0.6 + 0.26 * k)]); }
+      prof.push([rn, L]); latheM(prof, top[1], -L / 2); latheM([[rn, L], [0, L]], top[1], -L / 2);
+      const gr = 17, grip = new THREE.CapsuleGeometry(gr, p.handle - 2 * gr, 8, 24).scale(1.25, 1, 0.9).rotateZ(-t); grip.translate(top[0] + dv[0] * p.handle / 2, top[1] + dv[1] * p.handle / 2, 0); addm(grip);
+      addm(rbox(14, 34, 12, 4).rotateZ(-t).translate(top[0] + dv[0] * p.handle * 0.38 + gr * 1.2 * Math.cos(t), top[1] + dv[1] * p.handle * 0.38 + gr * 1.2 * Math.sin(t), 0));
+      break;
+    }
+    case "drill": { // a motor body with a rounded back, a stepped gearbox and a tapered chuck with its bit; a pistol grip, trigger and battery pack
+      const rb = 30, L = p.l, yc = p.h - rb, t = 12 * DEG, B = p.bat, rc = p.chuck / 2, chL = Math.min(50, L * 0.22), x0 = -L / 2;
+      const prof = []; for (let i = 0; i <= 10; i++) { const a = i / 10 * Math.PI / 2; prof.push([rb * Math.sin(a), rb * 0.5 * (1 - Math.cos(a))]); }
+      const a1 = L - chL; prof.push([rb, a1 * 0.62]); latheM(prof, yc, x0);
+      latheM([[rb, a1 * 0.62], [rb * 0.86, a1 * 0.66]], yc, x0); latheM([[rb * 0.86, a1 * 0.66], [rb * 0.86, a1 * 0.95]], yc, x0); latheM([[rb * 0.86, a1 * 0.95], [rb * 0.7, a1]], yc, x0);
+      latheM([[rc, a1], [rc * 0.82, L]], yc, x0); latheM([[rc * 0.82, L], [0, L]], yc, x0);
+      addm(new THREE.CylinderGeometry(3, 3, 45, 16).rotateZ(Math.PI / 2).translate(L / 2 + 22.5, yc, 0));
+      const gx = x0 + L * 0.34, gl = (yc - B) / Math.cos(t) + 8, gr = 17, grip = new THREE.CapsuleGeometry(gr, gl - 2 * gr, 8, 24).scale(1.3, 1, 0.85).rotateZ(-t);
+      const dv = [-Math.sin(t), -Math.cos(t)], gc = [gx + dv[0] * gl / 2, yc + dv[1] * gl / 2]; grip.translate(gc[0], gc[1], 0); addm(grip);
+      addm(rbox(14, 30, 13, 4).rotateZ(-t).translate(gx + dv[0] * (rb + 18) + gr * 1.3 + 4, yc + dv[1] * (rb + 18), 0));
+      const bx = gx + dv[0] * gl; addm(rbox(84, B, 76, 8).translate(bx + 8, B / 2, 0));
+      break;
+    }
+    case "mower": { // a low rounded shell on two big drive wheels at the back and two castors in front, a lid and a stop button on top
+      const L = p.l, W = p.w, c = 30, hb = p.h - c - 30, rw = p.wheel / 2, ww = 75;
+      addm(rbox(L, W, hb, Math.min(45, hb / 3), W * 0.3).rotateX(-Math.PI / 2).translate(0, c + hb / 2, 0));
+      const lt = c + hb; addm(rbox(L * 0.5, W * 0.55, 26, 10, W * 0.18).rotateX(-Math.PI / 2).translate(-L * 0.05, lt + 7, 0));
+      addm(new THREE.CylinderGeometry(30, 30, 14, 40).translate(-L * 0.05, lt + 20 + 7, 0));
+      const wheel = (r, w, x, z) => { const ch = Math.min(8, w / 5, r / 4); latheM([[0, -w / 2], [r - ch, -w / 2]], 0, 0, true, [x, r, z]); latheM([[r - ch, -w / 2], [r, -w / 2 + ch], [r, w / 2 - ch], [r - ch, w / 2]], 0, 0, true, [x, r, z]); latheM([[r - ch, w / 2], [0, w / 2]], 0, 0, true, [x, r, z]); };
+      for (const sz of [-1, 1]) { wheel(rw, ww, -L * 0.25, sz * (W / 2 - ww / 2 + 15)); wheel(45, 35, L * 0.33, sz * W * 0.28); }
+      break;
     }
     case "chair": { // four square legs (the back two run up to the backrest), a seat board, a backrest board between the back legs
       const L = p.leg, st = Math.min(30, p.h / 4), x = p.w / 2 - L / 2, z = p.d / 2 - L / 2, br = Math.min(220, (p.back - p.h) * 0.6);
@@ -692,19 +914,21 @@ function m3Shape(THREE, gen) {
     }
     default: throw new Error(`unknown shape “${gen.kind}”`);
   }
-  return g;
+  if (["dryer", "drill", "mower"].includes(gen.kind)) g.position.y = -new THREE.Box3().setFromObject(g).min.y; /* (composed forms: resting on the ground) */
+  g.userData.part = gen.kind; return g; /* (the shadow construction finds each form by it) */
 }
 function m3ShapeWH(gen) { // [width turned any way, height] in mm: to set shapes side by side on one ground
   const p = m3ShapeFix(gen.kind, gen.p), k = gen.kind;
   if (k === "box" || k === "chair" || k === "room") return [Math.hypot(p.w, p.d) + (k === "room" ? 2 * p.wall : 0), k === "chair" ? p.back : p.h + (k === "room" ? p.wall : 0)];
   if (k === "study") return [100 + 100 + 80 + 65 + 3 * p.gap, 220];
+  if (!["cylinder", "sphere", "cone", "bottle", "flask", "cup", "bowl"].includes(k) && M3.lib) { const b = new M3.lib.THREE.Box3().setFromObject(m3Shape(M3.lib.THREE, gen)); return [Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) * 1000, (b.max.y - b.min.y) * 1000]; }
   return [p.d, k === "sphere" ? p.d : p.h];
 }
 async function insertShape(kind, n = 0) {
   if (!M3_SHAPES[kind]) return; const name = M3_SHAPES[kind].name;
   try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
   const model = m3NewModel({ gen: { kind, p: m3ShapeDefaults(kind) } });
-  if (kind === "study") Object.assign(model, { style: "shade", wide: 1.5, sun: { ...M3_SUN }, mat: "matte" }), model.cam.proj = "p2", model.cam.el = 18 * DEG; /* a still life to shade: soft sun from the upper left, level 2-point view, room round it for the shadows */
+  if (kind === "study") Object.assign(model, { style: "shade", wide: 1.5, sun: { ...M3_SUN }, mat: "matte" }), model.cam.proj = "p2", model.cam.el = 10 * DEG; /* (low enough that the horizon is in the picture) */ /* a still life to shade: soft sun from the upper left, level 2-point view, room round it for the shadows */
   let E; try { E = await m3Entry(model); } catch (e) { toast(`${name} couldn't be built (${e.message}).`); return; }
   const L = cur(); if (isModelLayer(L)) for (const x of imgsOf(L)) if (x.model && x.model.gen) try { await m3Entry(x.model); } catch {} /* (a drawing just opened: the shapes beside it, to match their scale) */
   m3AddModel(model, E, name, n);
@@ -715,7 +939,7 @@ function m3ShapeUI(T) {
   const key = gen ? `${T.im.id}:${gen.kind}:${JSON.stringify(gen.p)}` : ""; if (box.dataset.key === key) return; box.dataset.key = key; box.innerHTML = "";
   if (!gen || !M3_SHAPES[gen.kind]) return; const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p);
   const mk = ([k, l, , o = {}]) => {
-    const lab = document.createElement("label"); lab.title = `${S.name}: ${(S.tip && S.tip[k]) || l} in mm (real size). Enter or leave the field to apply; ⌘Z undoes it.`;
+    const lab = document.createElement("label"); lab.title = `${S.name}: ${(S.tip && S.tip[k]) || l}${o.n ? "" : " in mm (real size)"}. Enter or leave the field to apply; ⌘Z undoes it.`;
     const inp = document.createElement("input"); Object.assign(inp, { type: "number", inputmode: "decimal", min: "1", step: "1", value: String(+p[k].toFixed(1)) }); inp.style.width = o.n ? "38px" : "56px";
     inp.onchange = () => { const v = parseFloat(inp.value); if (!(v >= (o.min ?? 1))) { box.dataset.key = ""; m3ShapeUI(m3Target()); return; } m3ShapeSet(k, v); };
     inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") inp.blur(); }; /* (typing a size must not trigger tool shortcuts) */
@@ -871,7 +1095,7 @@ function m3Nudge(e) { // arrow keys: nudge a model locked to the grid (Camera to
 const M3_VIEWS = { front: [0, 0], side: [90, 0], top: [0, 89.9], iso: [45, 35.264] };
 function camUI() {
   const T = m3Target(), m = T && T.im.model;
-  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat"]) $(id).disabled = !m;
+  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat", "camVal", "camCons"]) $(id).disabled = !m;
   for (const b of $("camViews").children) b.disabled = !m;
   try { m3ShapeUI(T); } catch {}
   if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; return; }
@@ -883,7 +1107,7 @@ function camUI() {
   const linked = !!(cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === T.im.id); $("camGrid").classList.toggle("on", linked);
   const sl = (id, out, v, f) => { if (!$(id).dataset.drag) { if (+$(id).value !== v) $(id).value = v; $(out).textContent = f(v); } }; // (not while it is being dragged: setting a range input mid-drag makes it jump)
   sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
-  if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; }
+  if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; $("camVal").value = m.values || ""; $("camCons").checked = !!m.cons; }
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
   $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
 }
@@ -901,6 +1125,8 @@ $("camStyle").onchange = (e) => { const T = m3Target(); m3Change(`look: ${e.targ
   return m; }, T); };
 $("camSunSeg").onclick = (e) => { const b = e.target.closest("button[data-sun]"); if (!b) return; m3Change(`sun: ${b.textContent.trim()}`, (m) => { m.sun = { ...m3SunOf(m), ...M3_SUNS[b.dataset.sun] }; return m; }); };
 $("camMat").onchange = (e) => m3Change(`surface: ${e.target.selectedOptions[0].textContent}`, (m) => { m.mat = e.target.value; return m; });
+$("camVal").onchange = (e) => m3Change(`shading: ${e.target.selectedOptions[0].textContent}`, (m) => { m.values = e.target.value || undefined; return m; });
+$("camCons").onchange = (e) => m3Change(e.target.checked ? "shadow construction" : "no shadow construction", (m) => { m.cons = e.target.checked || undefined; return m; });
 $("camLock").onchange = (e) => m3Change(e.target.checked ? "lock camera" : "unlock camera", (m) => { m.lock = e.target.checked; return m; });
 $("camViews").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; const [az, el] = M3_VIEWS[b.dataset.v]; m3Change(`${b.textContent.trim()} view`, (m) => { m.cam.az = az * DEG; m.cam.el = el * DEG; m.cam.roll = 0; return m; }); };
 $("camFit").onclick = () => { const T = m3Target(); if (!T) { m3NoModel(); return; } m3Change("fit model", (m) => { const E = M3.cache.get(m.mid); m.cam = m3Frame(E, m.cam, T.im.w / T.im.h); return m; }, T); };
