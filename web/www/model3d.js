@@ -48,7 +48,7 @@ async function m3Entry(model) {
   const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), capMat); cap.renderOrder = 2; cap.visible = false; root.add(cap);
   const cutLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x26262a })); cutLine.renderOrder = 3; cutLine.visible = false; root.add(cutLine); // the section outline
   const silLine = new THREE.LineSegments(new THREE.BufferGeometry(), line); silLine.visible = false; root.add(silLine); // silhouettes of smooth surfaces (Edges, Ghost), clipped like the edges
-  const E = { root, radius, meshes, edges, clay, depth, line, writers, sBack, sFront, cap, capMat, capDepth, capStencil, cutLine, cutKey: null, cutSegs: null, local: null, hatch: null, silLine, silSegs: null, adj: null };
+  const E = { root, radius, floor: box.min.y - c.y, meshes, edges, clay, depth, line, writers, sBack, sFront, cap, capMat, capDepth, capStencil, cutLine, cutKey: null, cutSegs: null, local: null, hatch: null, silLine, silSegs: null, adj: null };
   M3.cache.set(model.mid, E); return E;
 }
 // the meshes' triangles in the model's own frame (it turns with the turntable, so does the section): read once
@@ -223,12 +223,13 @@ function m3Setup(im, scale) { // the scene and camera for one model as it is now
   const w = Math.max(16, Math.round(im.w * scale)), h = Math.max(16, Math.round(im.h * scale)), aspect = im.w / im.h;
   const R = M3.renderer || (M3.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true, stencil: true }));
   R.localClippingEnabled = true; R.setPixelRatio(1); R.setSize(w, h, false); R.setClearColor(0x000000, 0);
+  const shade = m.style === "shade", fx = shade ? 6 : 1.6; /* the shaded look: the ground and its shadows reach further than the model */
   const SV = m.scene ? m3SceneView(im) : null; // locked to the grid: the scene camera's window
   const B = SV ? { p: SV.pos, r: SV.right, u: SV.upC, el: 0 } : m3Basis(cam), rad = E.radius, dc = SV ? Math.max(1e-6, SV.depth) : cam.proj === "p2" ? Math.max(1e-6, B.p[0] * Math.sin(cam.az) + B.p[2] * Math.cos(cam.az)) : Math.hypot(...B.p); // near and far hug the model: depth stays precise (snapping); 2-point: its depth along the level view
   let C, near, far;
-  if (SV) { near = Math.max(1e-4, dc / 200, dc - rad * 1.6); far = dc + rad * 1.6; C = new THREE.PerspectiveCamera(50, aspect, near, far); }
-  else if (cam.proj === "ortho") { const hh = cam.dist * Math.tan(m3Fov(cam) / 2); near = dc - rad * 1.6; far = dc + rad * 1.6; C = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, near, far); }
-  else { near = Math.max(1e-4, dc / 200, dc - rad * 1.6); far = dc + rad * 1.6; C = new THREE.PerspectiveCamera(m3Fov(cam) / DEG, aspect, near, far); }
+  if (SV) { near = Math.max(1e-4, dc / 200, dc - rad * fx); far = dc + rad * fx; C = new THREE.PerspectiveCamera(50, aspect, near, far); }
+  else if (cam.proj === "ortho") { const hh = cam.dist * Math.tan(m3Fov(cam) / 2); near = dc - rad * fx; far = dc + rad * fx; C = new THREE.OrthographicCamera(-hh * aspect, hh * aspect, hh, -hh, near, far); }
+  else { near = Math.max(1e-4, dc / 200, dc - rad * fx); far = dc + rad * fx; C = new THREE.PerspectiveCamera(m3Fov(cam) / DEG, aspect, near, far); }
   C.position.set(...B.p); C.up.set(0, 1, 0);
   if (SV) {
     C.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...SV.right), new THREE.Vector3(...SV.upC), new THREE.Vector3(...SV.back))); C.updateMatrixWorld(true);
@@ -239,10 +240,10 @@ function m3Setup(im, scale) { // the scene and camera for one model as it is now
   } else { C.lookAt(...cam.target); if (cam.roll) C.rotateZ(cam.roll); }
   C.updateMatrixWorld(true);
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x77746e, 1.25));
+  if (!shade) scene.add(new THREE.HemisphereLight(0xffffff, 0x77746e, 1.25)); /* (the shaded look brings its own sun and sky) */
   const key = new THREE.DirectionalLight(0xffffff, 2.2), la = (m.light ?? 135) * DEG, lx = Math.cos(la), ly = Math.sin(la); // the light: around the view (135° = upper left), from the camera's side
   const kd = SV ? SV.D : cam.dist, kt = SV ? [0, 0, 0] : cam.target;
-  key.position.set(...[0, 1, 2].map((i) => B.p[i] + (B.r[i] * lx + B.u[i] * ly) * kd * 1.3)); key.target.position.set(...kt); scene.add(key, key.target);
+  key.position.set(...[0, 1, 2].map((i) => B.p[i] + (B.r[i] * lx + B.u[i] * ly) * kd * 1.3)); key.target.position.set(...kt); if (!shade) scene.add(key, key.target);
   E.root.rotation.set(0, (m.spin || 0) * DEG, 0); scene.add(E.root); E.root.updateMatrixWorld(true);
   const planes = m3Planes(m, E), c = m.cut, cut = !!(c && c.axis), capOn = cut && (m.cap || "solid") !== "off";
   for (const w of E.writers) w.visible = capOn;
@@ -261,6 +262,74 @@ function m3Setup(im, scale) { // the scene and camera for one model as it is now
   try { m3Sil(E, C, !SV && cam.proj === "ortho"); } catch (e) { console.warn("3D silhouettes:", e); E.silSegs = null; }
   return { THREE, R, scene, C, E, w, h, planes, near, far, ortho: !SV && cam.proj === "ortho", tanHalf: SV ? SV.tanHalf : Math.tan(m3Fov(cam) / 2) };
 }
+// ── the shaded look: a shading study. A sun (direction around the view, height, size) casts soft shadows onto a ground
+// that is invisible except for its shadows (the paper shows through), with sky light for the contact shadow, on a matte,
+// satin or glossy surface. Soft shadows are made by drawing the scene many times with the sun moved a little across its
+// disc (and the sky light coming from another part of the sky each time) and averaging: shadows come out sharp where the
+// object touches the ground and softer further away, as real ones do.
+const M3_SUN = { az: -50, el: 40, soft: 4 }; // −90° = from the left, 0° = from behind you, 90° = from the right, 180° = from behind the objects
+const M3_SUNS = { left: { az: -60, el: 40 }, top: { az: 0, el: 88 }, right: { az: 60, el: 40 }, back: { az: 180, el: 30 } };
+const M3_MATS = { matte: { r: 0.95, cc: 0, env: 0.12 }, satin: { r: 0.45, cc: 0, env: 0.5 }, gloss: { r: 0.24, cc: 1, env: 0.8 } }; /* (not sharper: the sun's samples would show as separate dots in the highlight) */
+const m3SunOf = (m) => ({ ...M3_SUN, ...(m.sun || {}) });
+function m3Env(THREE, R) { // a soft studio round the objects, only for reflections (satin, glossy): a sky dome and two softboxes
+  if (M3.env) return M3.env;
+  const sc = new THREE.Scene(), dome = new THREE.SphereGeometry(10, 32, 16), col = [], p = dome.getAttribute("position");
+  for (let i = 0; i < p.count; i++) { const y = p.getY(i) / 10, v = y > 0 ? 0.12 + 0.1 * y : 0.06 + 0.06 * (1 + y); /* dark: the reflections show, the shading isn't washed out */ col.push(v, v * 0.99, v * 0.96); }
+  dome.setAttribute("color", new THREE.Float32BufferAttribute(col, 3)); sc.add(new THREE.Mesh(dome, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  for (const [x, y, z, s, k] of [[-6, 5, 4, 5, 6], [6, 3, 3, 3, 3]]) { const b = new THREE.Mesh(new THREE.PlaneGeometry(s, s * 0.7), new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(k), side: THREE.DoubleSide })); b.position.set(x, y, z); b.lookAt(0, 0, 0); sc.add(b); }
+  const pm = new THREE.PMREMGenerator(R); M3.env = pm.fromScene(sc, 0.03).texture; pm.dispose(); return M3.env;
+}
+function m3Acc(THREE, w, h) { // the render targets for averaging (half floats: many passes add up without banding) and the two quads
+  const A = M3.acc; if (A && A.w === w && A.h === h) return A;
+  if (A) { A.pass.dispose(); A.sum.dispose(); }
+  const o = { type: THREE.HalfFloatType, stencilBuffer: true }, Q = M3.accQ || (M3.accQ = (() => {
+    const vs = "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", geo = new THREE.PlaneGeometry(2, 2);
+    const add = new THREE.ShaderMaterial({ uniforms: { t: { value: null }, k: { value: 1 } }, vertexShader: vs, fragmentShader: "uniform sampler2D t; uniform float k; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv) * k; }",
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor, transparent: true, depthTest: false, depthWrite: false });
+    /* the sum is linear light, premultiplied: back to straight colour, into sRGB, premultiplied again for the canvas */
+    const out = new THREE.ShaderMaterial({ uniforms: { t: { value: null } }, vertexShader: vs, blending: THREE.NoBlending, depthTest: false, depthWrite: false,
+      fragmentShader: "uniform sampler2D t; varying vec2 vUv; void main() { vec4 c = texture2D(t, vUv); float a = clamp(c.a, 0.0, 1.0); vec3 r = c.a > 1e-4 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0); r = mix(r * 12.92, 1.055 * pow(r, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, r)); gl_FragColor = vec4(r * a, a); }" });
+    const mk = (mat) => { const s = new THREE.Scene(); s.add(new THREE.Mesh(geo, mat)); return s; };
+    return { add, out, sAdd: mk(add), sOut: mk(out), cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1) };
+  })());
+  return (M3.acc = { w, h, Q, pass: new THREE.WebGLRenderTarget(w, h, { ...o, samples: 4 }), sum: new THREE.WebGLRenderTarget(w, h, o) });
+}
+function m3Shade(S, m, scale, g) {
+  const { THREE, R, scene, C, E, w, h, planes } = S, sun = m3SunOf(m), mt = M3_MATS[m.mat] || M3_MATS.matte, Rr = E.radius, V = THREE.Vector3;
+  const env = m3Env(THREE, R), A = m3Acc(THREE, w, h), N = scale < 1 ? 8 : 64, /* (full size ≈ 0.1 s; half size while dragging) */ sz = scale < 1 ? 1024 : 2048;
+  const mat = E.shadeMat || (E.shadeMat = new THREE.MeshPhysicalMaterial({ color: 0xe2ded6, side: THREE.DoubleSide, clearcoatRoughness: 0.2 }));
+  if (E.shadeKey !== (m.mat || "matte")) { E.shadeKey = m.mat || "matte"; Object.assign(mat, { roughness: mt.r, clearcoat: mt.cc, envMapIntensity: mt.env }); mat.needsUpdate = true; }
+  mat.envMap = env; mat.clippingPlanes = planes;
+  for (const { o } of E.meshes) { o.material = mat; o.castShadow = o.receiveShadow = true; }
+  for (const e of E.edges) e.visible = false; E.silLine.visible = false;
+  R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFShadowMap; /* (PCF: each light's own blur radius) */
+  /* the sun's direction: around the view (the camera's level right and back), then up by its height */
+  const rh = new V().setFromMatrixColumn(C.matrixWorld, 0).setY(0); if (rh.lengthSq() < 1e-8) rh.set(1, 0, 0); rh.normalize();
+  const bh = new V(-rh.z, 0, rh.x), az = sun.az * DEG, el = Math.max(1, Math.min(90, sun.el)) * DEG;
+  const dir = rh.clone().multiplyScalar(Math.sin(az) * Math.cos(el)).addScaledVector(bh, Math.cos(az) * Math.cos(el)).add(new V(0, Math.sin(el), 0)).normalize();
+  const t1 = new V().crossVectors(dir, Math.abs(dir.y) > 0.99 ? new V(1, 0, 0) : new V(0, 1, 0)).normalize(), t2 = new V().crossVectors(dir, t1);
+  const hc = -E.floor, light = (k, rad) => { /* a shadow-casting light whose shadow box holds the model and its shadow on the ground */
+    const L = new THREE.DirectionalLight(0xffffff, k); L.castShadow = true; L.shadow.mapSize.set(sz, sz); L.shadow.bias = -0.0005; L.shadow.normalBias = Rr * 0.004; L.shadow.radius = rad * sz / 2048;
+    const c = L.shadow.camera; c.left = c.bottom = -Rr * 1.05; c.right = c.top = Rr * 1.05; c.near = Rr * 0.5; scene.add(L, L.target); return L;
+  };
+  const Ls = light(2.7, 1.5), Lk = light(0.9, 16), /* the sky's shadows blurred wide: a smooth pool, not separate blots */ hemi = new THREE.HemisphereLight(0xffffff, 0x8f8a80, 0.32); scene.add(hemi);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ color: 0x1c1a17, opacity: 0.55 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = E.floor; ground.scale.setScalar(Rr * 40); ground.receiveShadow = true; scene.add(ground);
+  const aim = (L, d) => { L.position.copy(d).multiplyScalar(Rr * 2); L.target.position.set(0, 0, 0); L.shadow.camera.far = Rr * 3 + (hc + Rr) / Math.max(0.05, d.y) + Rr; L.shadow.camera.updateProjectionMatrix(); };
+  const tan = Math.tan(Math.max(0, sun.soft || 0) * DEG), ga = Math.PI * (3 - Math.sqrt(5)), skyMax = 1 - Math.sin(50 * DEG) ** 2;
+  R.setRenderTarget(A.sum); R.setClearColor(0x000000, 0); R.clear(); A.Q.add.uniforms.t.value = A.pass.texture; A.Q.add.uniforms.k.value = 1 / N;
+  for (let i = 0; i < N; i++) {
+    const r = tan * Math.sqrt((i + 0.5) / N), a = i * ga; /* sun: spread evenly over its disc */
+    aim(Ls, dir.clone().addScaledVector(t1, r * Math.cos(a)).addScaledVector(t2, r * Math.sin(a)).normalize());
+    const u = (i + 0.5) / N * skyMax, s = Math.sqrt(u), b = i * ga + 1.3; /* sky: cosine-weighted over the high sky (above 50°): a soft pool of shadow round each foot, no long streaks */
+    aim(Lk, new V(s * Math.cos(b), Math.sqrt(1 - u), s * Math.sin(b)));
+    R.setRenderTarget(A.pass); R.clear(); R.render(scene, C);
+    R.setRenderTarget(A.sum); R.autoClear = false; R.render(A.Q.sAdd, A.Q.cam); R.autoClear = true;
+  }
+  R.setRenderTarget(null); R.clear(); A.Q.out.uniforms.t.value = A.sum.texture; R.render(A.Q.sOut, A.Q.cam); g.drawImage(R.domElement, 0, 0);
+  scene.remove(Ls, Ls.target, Lk, Lk.target, hemi, ground); Ls.dispose(); Lk.dispose(); ground.geometry.dispose(); ground.material.dispose();
+  for (const { o } of E.meshes) o.castShadow = o.receiveShadow = false;
+}
 function m3RenderNow(im, scale = 1) { // → a canvas with the model as the camera sees it; full size also finds its snap points
   const S = m3Setup(im, scale), { R, scene, C, E, w, h } = S, st = im.model.style || "clay";
   const out = document.createElement("canvas"); out.width = w; out.height = h; const g = out.getContext("2d");
@@ -269,6 +338,7 @@ function m3RenderNow(im, scale = 1) { // → a canvas with the model as the came
   if (st === "edges") { pass("edges"); thick(); }
   else if (st === "ghost") { pass("clay"); g.globalAlpha = 0.4; g.drawImage(R.domElement, 0, 0); pass("edges"); g.globalAlpha = 0.85; thick(); g.globalAlpha = 1; } // faded clay, its edges on top
   else if (st === "texedges") { pass("color"); g.drawImage(R.domElement, 0, 0); pass("edges"); thick(); } // its textures with its edges (and silhouettes) on top, to trace
+  else if (st === "shade") m3Shade(S, im.model, scale, g);
   else { pass(st); g.drawImage(R.domElement, 0, 0); }
   if (scale === 1) { try { im.snap = m3SnapCompute(im, S); } catch (e) { console.warn("3D snap points:", e); im.snap = { pts: [], segs: [] }; } }
   scene.remove(E.root); return out;
@@ -406,7 +476,7 @@ function m3SceneSync() {
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneNorm(im); // (a turned picture from before: the model turns instead)
       if (!m3SceneView(im)) continue; // (no usable perspective grid now: it keeps its last picture)
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneFit(im); // (not while the picture itself is being dragged: after)
-      const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap]) + (half ? "h" : "");
+      const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap, m.sun, m.mat]) + (half ? "h" : "");
       if (im._scKey === key) continue;
       try { im.src = m3RenderNow(im, half ? 0.5 : 1); if (!half) im.data = null; im._scKey = key; docVer++; } catch (e) { console.warn("3D scene:", e); }
     }
@@ -519,7 +589,7 @@ async function importModel(file, n = 0) {
 }
 const m3NewModel = (o) => ({ mid: m3Uid(), ...o, style: "clay", spin: 0, light: 135, lock: false, cam: { proj: "persp", lens: 50, az: 35 * DEG, el: 22 * DEG, roll: 0, target: [0, 0, 0], dist: 1 } });
 function m3AddModel(model, E, name, n = 0) { // a model just read (a GLB file or a library shape) onto the canvas, framed, with the Camera tool
-  model.cam = m3Frame(E, model.cam, M3_W / M3_H);
+  model.cam = m3Frame(E, model.cam, M3_W / M3_H); if (model.wide) model.cam.dist *= model.wide; /* (the shaded look: room in the picture for the shadows) */
   const mats = E.meshes.flatMap(({ mat }) => [].concat(mat)).filter(Boolean), cols = new Set(mats.map((x) => x.color ? x.color.getHex() : 0));
   if (mats.some((x) => x.map || x.vertexColors) || cols.size > 1) model.style = "color"; // a model with textures or its own colours opens showing them
   let L = cur(); const join = isModelLayer(L); // onto the selected 3D layer (models only), never into a layer with paint
@@ -529,11 +599,10 @@ function m3AddModel(model, E, name, n = 0) { // a model just read (a GLB file or
   let s0 = Math.min(r.width * 0.7 / view.s / M3_W, r.height * 0.7 / view.s / M3_H) * (join ? 0.8 : 1), at = [cx, cy];
   /* a shape next to another shape: the same camera and picture scale, beside it and standing on the same ground, so the two
      show their real sizes against each other (a GLB's units can't be trusted, so only shapes) */
-  const ref = join && model.gen ? imgsOf(L).filter((x) => x.model && x.model.gen && !x.model.scene).slice(-1)[0] : null, Er = ref && M3.cache.get(ref.model.mid);
+  const ref = join && model.gen && model.gen.kind !== "study" ? imgsOf(L).filter((x) => x.model && x.model.gen && x.model.gen.kind !== "study" && !x.model.scene).slice(-1)[0] : null, Er = ref && M3.cache.get(ref.model.mid);
   if (ref && Er) {
     model.cam = { ...ref.model.cam }; s0 = Math.hypot(ref.m[0], ref.m[1]); const ppm = M3_H / 2 / Math.tan(m3Fov(model.cam) / 2) / model.cam.dist * s0; /* canvas units per metre at the models' centres */
-    const hgt = (g) => { const p = m3ShapeFix(g.kind, g.p); return (g.kind === "sphere" ? p.d : p.h) / 1000; }, c = mPt(ref.m, [ref.w / 2, ref.h / 2]);
-    const hw = (g) => { const p = m3ShapeFix(g.kind, g.p); return (g.kind === "box" ? Math.hypot(p.w, p.d) : p.d) / 2000; }; /* half its width, turned any way */
+    const c = mPt(ref.m, [ref.w / 2, ref.h / 2]), hgt = (g) => m3ShapeWH(g)[1] / 1000, hw = (g) => m3ShapeWH(g)[0] / 2000; /* half its width, turned any way */
     at = [c[0] + (hw(ref.model.gen) + hw(model.gen) + 0.03) * ppm, c[1] + (hgt(ref.model.gen) - hgt(model.gen)) / 2 * ppm];
   }
   const im = { id: imgUid++, name, w: M3_W, h: M3_H, alpha: true, model, m: [s0, 0, 0, s0, at[0] - s0 * M3_W / 2, at[1] - s0 * M3_H / 2] };
@@ -559,12 +628,19 @@ const M3_SHAPES = {
   cone: { name: "Cone", f: [["d", "Ø", 100], ["h", "H", 120]] },
   bottle: { name: "Bottle", f: [["h", "H", 220], ["d", "Ø", 65], ["body", "body", 140], ["neck", "neck Ø", 28], ["neckL", "neck", 25]], tip: { body: "height of the straight body, before the shoulder", neckL: "length of the straight neck" } },
   cup: { name: "Cup", f: [["h", "H", 95], ["d", "top Ø", 80], ["base", "base Ø", 60], ["wall", "wall", 3]] },
+  chair: { name: "Chair", f: [["h", "seat H", 450], ["w", "W", 450], ["d", "D", 420], ["back", "back H", 850], ["leg", "leg", 30]], tip: { h: "height of the seat top", back: "height of the backrest top", leg: "square leg size" } },
+  room: { name: "Room", f: [["w", "W", 4000], ["d", "D", 3500], ["h", "H", 2600], ["wall", "wall", 120], ["doorW", "door W", 900, { min: 0 }], ["doorH", "door H", 2100, { min: 0 }], ["winW", "window W", 1500, { min: 0 }], ["winH", "window H", 1200, { min: 0 }], ["sill", "sill", 900, { min: 0 }], ["walls", "walls", 2, { n: true, min: 1, max: 3 }]],
+    tip: { w: "inside width", d: "inside depth", h: "inside height", doorW: "door width, in the left wall (0: no door)", doorH: "door height", winW: "window width, in the back wall (0: no window)", winH: "window height", sill: "height of the window sill above the floor", walls: "1: the back wall only, 2: back and left (a corner, open toward the camera), 3: back, left and right" } },
+  study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* sphere, cube, cylinder and bottle in a row on one ground, in the shaded look */
 };
 const m3ShapeDefaults = (kind) => Object.fromEntries(M3_SHAPES[kind].f.map(([k, , v]) => [k, v]));
 function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at least 1 mm; a neck narrower than the body, …)
-  const p = { ...m3ShapeDefaults(kind), ...p0 }; for (const k in p) p[k] = Math.max(1, Math.min(10000, +p[k] || 1));
+  const p = { ...m3ShapeDefaults(kind), ...p0 };
+  for (const [k, , , o = {}] of M3_SHAPES[kind].f) { const v = Math.max(o.min ?? 1, Math.min(o.max ?? 100000, Number.isFinite(+p[k]) ? +p[k] : 1)); p[k] = o.n ? Math.round(v) : v; }
   if (kind === "bottle") { p.neck = Math.min(p.neck, p.d - 2); p.neckL = Math.min(p.neckL, p.h - 6); p.body = Math.min(p.body, p.h - p.neckL - 4); }
   if (kind === "cup") p.wall = Math.min(p.wall, Math.min(p.d, p.base) / 2 - 1, p.h - 1);
+  if (kind === "chair") { p.leg = Math.min(p.leg, p.w / 3, p.d / 3, p.h / 3); p.back = Math.max(p.back, p.h + 40); }
+  if (kind === "room") { p.doorW = Math.min(p.doorW, p.d - 200); p.doorH = Math.min(p.doorH, p.h - 50); p.winW = Math.min(p.winW, p.w - 200); p.winH = Math.min(p.winH, p.h - 100); p.sill = Math.min(p.sill, p.h - p.winH - 50); for (const k of ["doorW", "doorH", "winW", "winH", "sill"]) p[k] = Math.max(0, p[k]); }
   return p;
 }
 function m3Shape(THREE, gen) {
@@ -573,8 +649,8 @@ function m3Shape(THREE, gen) {
   const lathe = (...runs) => { for (const r of runs) add(new THREE.LatheGeometry(r.map(([x, y]) => new THREE.Vector2(x * u, y * u)), 72)); };
   const arc = (cx, cy, rad, a0, a1, n) => Array.from({ length: n + 1 }, (_, i) => { const a = a0 + (a1 - a0) * i / n; return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)]; });
   switch (gen.kind) {
-    case "box": add(new THREE.BoxGeometry(p.w * u, p.h * u, p.d * u)); break;
-    case "sphere": add(new THREE.SphereGeometry(p.d / 2 * u, 72, 36)); break;
+    case "box": add(new THREE.BoxGeometry(p.w * u, p.h * u, p.d * u).translate(0, p.h / 2 * u, 0)); break; /* (every shape stands on y = 0: a study sets them on one ground) */
+    case "sphere": add(new THREE.SphereGeometry(p.d / 2 * u, 72, 36).translate(0, p.d / 2 * u, 0)); break;
     case "cylinder": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [r, p.h]], [[r, p.h], [0, p.h]]); break; }
     case "cone": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [0, p.h]]); break; }
     case "bottle": { // a round base, the straight body, an S-shaped shoulder (upright at both ends) into the neck, a flat top
@@ -586,16 +662,49 @@ function m3Shape(THREE, gen) {
       const rt = p.d / 2, rb = p.base / 2, w = p.wall, ri = rt - w, rbi = Math.max(0.5, rb - w + (rt - rb) * w / p.h);
       lathe([[0, 0], [rb, 0]], [[rb, 0], [rt, p.h]], [[rt, p.h], [ri, p.h]], [[ri, p.h], [rbi, w]], [[rbi, w], [0, w]]); break;
     }
+    case "chair": { // four square legs (the back two run up to the backrest), a seat board, a backrest board between the back legs
+      const L = p.leg, st = Math.min(30, p.h / 4), x = p.w / 2 - L / 2, z = p.d / 2 - L / 2, br = Math.min(220, (p.back - p.h) * 0.6);
+      const at = (w, h, d, cx, cy, cz) => { const b = new THREE.BoxGeometry(w * u, h * u, d * u); b.translate(cx * u, cy * u, cz * u); add(b); };
+      for (const sx of [-1, 1]) { at(L, p.h - st, L, sx * x, (p.h - st) / 2, z); at(L, p.back, L, sx * x, p.back / 2, -z); }
+      at(p.w, st, p.d, 0, p.h - st / 2, 0); at(p.w - 2 * L, br, 20, 0, p.back - br / 2 - 10, -z); break;
+    }
+    case "room": { // the floor and up to three walls round it (open toward the camera), each wall in one piece with its openings
+      const W = p.w, D = p.d, H = p.h, t = p.wall, n = p.walls, xr = n >= 3 ? W / 2 + t : W / 2;
+      const wall = (u0, u1, hole) => { // a wall's face (u along the wall, y up, from under the floor to the top) with an opening, made t thick
+        const S = new THREE.Shape([[u0, -t], [u1, -t], [u1, H], [u0, H]].map(([a, b]) => new THREE.Vector2(a * u, b * u)));
+        if (hole && hole[1] - hole[0] > 1 && hole[3] - hole[2] > 1) S.holes.push(new THREE.Path([[hole[0], hole[2]], [hole[0], hole[3]], [hole[1], hole[3]], [hole[1], hole[2]]].map(([a, b]) => new THREE.Vector2(a * u, b * u))));
+        return new THREE.ExtrudeGeometry(S, { depth: t * u, bevelEnabled: false });
+      };
+      const fl = new THREE.BoxGeometry(W * u, t * u, D * u); fl.translate(0, -t / 2 * u, 0); add(fl); /* the floor, inside the walls: its edges are the corners where walls meet it */
+      const wc = (-W / 2 - t + xr) / 2, hw = p.winW / 2; // the back wall: across the room and the side walls' ends, its window centred
+      const bw = wall(-W / 2 - t, xr, [wc - hw, wc + hw, p.sill, p.sill + p.winH].map((v, i) => i < 2 ? Math.max(-W / 2, Math.min(W / 2, v)) : v)); bw.translate(0, 0, (-D / 2 - t) * u); add(bw);
+      const side = (x0, door) => { // a side wall along z (u = −z after the turn), from the back wall to the open front; the door toward the front
+        const dz = D / 4, g = wall(-D / 2, D / 2, door ? [-dz - p.doorW / 2, -dz + p.doorW / 2, 0, p.doorH] : null); g.rotateY(Math.PI / 2); g.translate(x0 * u, 0, 0); add(g);
+      };
+      if (n >= 2) side(-W / 2 - t, true); if (n >= 3) side(W / 2, false); break;
+    }
+    case "study": { // the four study objects in a row (their default sizes), standing on one ground, centred
+      const parts = ["sphere", "box", "cylinder", "bottle"].map((k) => ({ k, w: m3ShapeWH({ kind: k, p: m3ShapeDefaults(k) })[0] }));
+      const wd = (k, w) => k === "box" ? m3ShapeDefaults("box").w : w; /* (the cube stands square to the row) */
+      let x = -(parts.reduce((s, q) => s + wd(q.k, q.w), 0) + p.gap * (parts.length - 1)) / 2;
+      for (const q of parts) { const o = m3Shape(THREE, { kind: q.k, p: m3ShapeDefaults(q.k) }); x += wd(q.k, q.w) / 2; o.position.x = x * u; x += wd(q.k, q.w) / 2 + p.gap; g.add(o); }
+      break;
+    }
     default: throw new Error(`unknown shape “${gen.kind}”`);
   }
   return g;
 }
-const m3ShapeName = (gen) => (M3_SHAPES[gen.kind] || { name: "Shape" }).name;
-const m3ShapeSize = (gen) => { const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p); return S ? S.f.map(([k, l]) => `${l} ${+p[k].toFixed(1)}`).join(" · ") + " mm" : ""; };
+function m3ShapeWH(gen) { // [width turned any way, height] in mm: to set shapes side by side on one ground
+  const p = m3ShapeFix(gen.kind, gen.p), k = gen.kind;
+  if (k === "box" || k === "chair" || k === "room") return [Math.hypot(p.w, p.d) + (k === "room" ? 2 * p.wall : 0), k === "chair" ? p.back : p.h + (k === "room" ? p.wall : 0)];
+  if (k === "study") return [100 + 100 + 80 + 65 + 3 * p.gap, 220];
+  return [p.d, k === "sphere" ? p.d : p.h];
+}
 async function insertShape(kind, n = 0) {
   if (!M3_SHAPES[kind]) return; const name = M3_SHAPES[kind].name;
   try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
   const model = m3NewModel({ gen: { kind, p: m3ShapeDefaults(kind) } });
+  if (kind === "study") Object.assign(model, { style: "shade", wide: 1.5, sun: { ...M3_SUN }, mat: "matte" }), model.cam.proj = "p2", model.cam.el = 18 * DEG; /* a still life to shade: soft sun from the upper left, level 2-point view, room round it for the shadows */
   let E; try { E = await m3Entry(model); } catch (e) { toast(`${name} couldn't be built (${e.message}).`); return; }
   const L = cur(); if (isModelLayer(L)) for (const x of imgsOf(L)) if (x.model && x.model.gen) try { await m3Entry(x.model); } catch {} /* (a drawing just opened: the shapes beside it, to match their scale) */
   m3AddModel(model, E, name, n);
@@ -605,21 +714,22 @@ function m3ShapeUI(T) {
   const box = $("camShape"), gen = T && T.im.model && T.im.model.gen; if (!box) return;
   const key = gen ? `${T.im.id}:${gen.kind}:${JSON.stringify(gen.p)}` : ""; if (box.dataset.key === key) return; box.dataset.key = key; box.innerHTML = "";
   if (!gen || !M3_SHAPES[gen.kind]) return; const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p);
-  for (const [k, l] of S.f) {
+  const mk = ([k, l, , o = {}]) => {
     const lab = document.createElement("label"); lab.title = `${S.name}: ${(S.tip && S.tip[k]) || l} in mm (real size). Enter or leave the field to apply; ⌘Z undoes it.`;
-    const inp = document.createElement("input"); Object.assign(inp, { type: "number", inputmode: "decimal", min: "1", step: "1", value: String(+p[k].toFixed(1)) }); inp.style.width = "52px";
-    inp.onchange = () => { const v = parseFloat(inp.value); if (!(v > 0)) { box.dataset.key = ""; m3ShapeUI(m3Target()); return; } m3ShapeSet(k, v); };
+    const inp = document.createElement("input"); Object.assign(inp, { type: "number", inputmode: "decimal", min: "1", step: "1", value: String(+p[k].toFixed(1)) }); inp.style.width = o.n ? "38px" : "56px";
+    inp.onchange = () => { const v = parseFloat(inp.value); if (!(v >= (o.min ?? 1))) { box.dataset.key = ""; m3ShapeUI(m3Target()); return; } m3ShapeSet(k, v); };
     inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") inp.blur(); }; /* (typing a size must not trigger tool shortcuts) */
+    if (o.n) Object.assign(inp, { min: String(o.min ?? 1), max: String(o.max ?? 99) }); else if (o.min === 0) inp.min = "0";
     lab.append(`${l} `, inp); box.append(lab);
-  }
-  box.append(" mm");
+  };
+  S.f.filter((f) => !(f[3] && f[3].n)).forEach(mk); box.append(" mm "); S.f.filter((f) => f[3] && f[3].n).forEach(mk);
 }
 async function m3ShapeSet(k, v) {
   const T = m3Target(); if (!T || !T.im.model.gen) return; const m0 = T.im.model; if (m0.lock) { m3Locked(); return; }
   const gen = { kind: m0.gen.kind, p: m3ShapeFix(m0.gen.kind, { ...m0.gen.p, [k]: v }) }, nm = { ...m0, gen, mid: m3Uid() };
   try { await m3Lib(); await m3Entry(nm); } catch (e) { toast(`The shape couldn't be built (${e.message}).`); return; }
-  const S = M3_SHAPES[gen.kind], lbl = (S.f.find((f) => f[0] === k) || [k, k])[1];
-  await m3Change(`${S.name} ${lbl} ${+gen.p[k].toFixed(1)} mm`, (m) => ({ ...m, gen, mid: nm.mid }), T);
+  const S = M3_SHAPES[gen.kind], F = S.f.find((f) => f[0] === k) || [k, k];
+  await m3Change(`${S.name} ${F[1]} ${+gen.p[k].toFixed(1)}${F[3] && F[3].n ? "" : " mm"}`, (m) => ({ ...m, gen, mid: nm.mid }), T);
   $("camShape").dataset.key = ""; m3ShapeUI(m3Target());
 }
 
@@ -761,17 +871,19 @@ function m3Nudge(e) { // arrow keys: nudge a model locked to the grid (Camera to
 const M3_VIEWS = { front: [0, 0], side: [90, 0], top: [0, 89.9], iso: [45, 35.264] };
 function camUI() {
   const T = m3Target(), m = T && T.im.model;
-  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene"]) $(id).disabled = !m;
+  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat"]) $(id).disabled = !m;
   for (const b of $("camViews").children) b.disabled = !m;
   try { m3ShapeUI(T); } catch {}
   if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; return; }
   $("camPersp").classList.toggle("on", m.cam.proj !== "ortho" && m.cam.proj !== "p2"); $("camP2").classList.toggle("on", m.cam.proj === "p2"); $("camOrtho").classList.toggle("on", m.cam.proj === "ortho");
   const lens = $("camLens"), lv = String(Math.round(m.cam.lens)); if (![...lens.options].some((o) => o.value === lv)) lens.add(new Option(`${lv} mm`, lv)); lens.value = lv; lens.disabled = m.cam.proj === "ortho";
-  $("camStyle").value = m.style || "clay"; $("camLock").checked = !!m.lock; $("camScene").checked = !!m.scene;
+  $("camStyle").value = m.style || "clay"; const shd = m.style === "shade"; $("camShadeGrp").style.display = shd ? "contents" : "none"; $("camLightLbl").style.display = shd ? "none" : "";
+  $("camLock").checked = !!m.lock; $("camScene").checked = !!m.scene;
   if (m.scene) { for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camFit", "camGrid"]) $(id).disabled = true; for (const b of $("camViews").children) b.disabled = true; $("camPersp").classList.remove("on"); $("camP2").classList.remove("on"); $("camOrtho").classList.remove("on"); } // locked to the grid: the grid is its camera
   const linked = !!(cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === T.im.id); $("camGrid").classList.toggle("on", linked);
   const sl = (id, out, v, f) => { if (!$(id).dataset.drag) { if (+$(id).value !== v) $(id).value = v; $(out).textContent = f(v); } }; // (not while it is being dragged: setting a range input mid-drag makes it jump)
   sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
+  if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; }
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
   $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
 }
@@ -780,7 +892,15 @@ $("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); c
 $("camOrtho").onclick = () => m3Change("orthographic", (m) => { m.cam.proj = "ortho"; return m; });
 $("camP2").onclick = () => m3Change("2-point perspective", (m) => { m.cam.proj = "p2"; m.cam.roll = 0; m.cam.el = Math.max(-P2_EL, Math.min(P2_EL, m.cam.el)); return m; });
 $("camLens").onchange = (e) => m3Change(`lens ${e.target.value} mm`, (m) => { const f0 = m3Fov(m.cam); m.cam.lens = +e.target.value; m.cam.dist *= Math.tan(f0 / 2) / Math.tan(m3Fov(m.cam) / 2); return m; }); // the model keeps its size in the picture: the camera moves in or out
-$("camStyle").onchange = (e) => m3Change(`look: ${e.target.selectedOptions[0].textContent}`, (m) => { m.style = e.target.value; return m; });
+$("camStyle").onchange = (e) => { const T = m3Target(); m3Change(`look: ${e.target.selectedOptions[0].textContent}`, (m) => {
+  m.style = e.target.value;
+  if (m.style === "shade" && !m.wide && !m.scene && T) { /* the first time: a wider picture (the model keeps its size on the canvas), so its shadows have room */
+    const f = 1.5, im = T.im, c = mPt(im.m, [im.w / 2, im.h / 2]); m.wide = f; m.cam.dist *= f;
+    im.m = im.m.map((v, i) => i < 4 ? v * f : v); im.m[4] = c[0] - im.m[0] * im.w / 2 - im.m[2] * im.h / 2; im.m[5] = c[1] - im.m[1] * im.w / 2 - im.m[3] * im.h / 2;
+  }
+  return m; }, T); };
+$("camSunSeg").onclick = (e) => { const b = e.target.closest("button[data-sun]"); if (!b) return; m3Change(`sun: ${b.textContent.trim()}`, (m) => { m.sun = { ...m3SunOf(m), ...M3_SUNS[b.dataset.sun] }; return m; }); };
+$("camMat").onchange = (e) => m3Change(`surface: ${e.target.selectedOptions[0].textContent}`, (m) => { m.mat = e.target.value; return m; });
 $("camLock").onchange = (e) => m3Change(e.target.checked ? "lock camera" : "unlock camera", (m) => { m.lock = e.target.checked; return m; });
 $("camViews").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; const [az, el] = M3_VIEWS[b.dataset.v]; m3Change(`${b.textContent.trim()} view`, (m) => { m.cam.az = az * DEG; m.cam.el = el * DEG; m.cam.roll = 0; return m; }); };
 $("camFit").onclick = () => { const T = m3Target(); if (!T) { m3NoModel(); return; } m3Change("fit model", (m) => { const E = M3.cache.get(m.mid); m.cam = m3Frame(E, m.cam, T.im.w / T.im.h); return m; }, T); };
@@ -814,4 +934,7 @@ function m3Slider(id, outId, apply, fmt, label) {
 }
 m3Slider("camSpin", "camSpinOut", (m, v) => ({ ...m, spin: v }), (v) => `${v}°`, (v) => `turn model ${v}°`);
 m3Slider("camLight", "camLightOut", (m, v) => ({ ...m, light: v }), (v) => `${v}°`, (v) => `light ${v}°`);
+m3Slider("camSunAz", "camSunAzOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), az: v } }), (v) => `${v}°`, (v) => `sun ${v}°`);
+m3Slider("camSunEl", "camSunElOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), el: v } }), (v) => `${v}°`, (v) => `sun height ${v}°`);
+m3Slider("camSoft", "camSoftOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), soft: v } }), (v) => `${v}°`, (v) => `shadow softness ${v}°`);
 m3Slider("camCutAt", "camCutAtOut", (m, v) => ({ ...m, cut: m.cut && m.cut.axis ? { ...m.cut, at: v / 100 } : m.cut }), (v) => `${v}%`, (v) => `section at ${v}%`);
