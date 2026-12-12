@@ -1098,6 +1098,7 @@ function camUI() {
   for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat", "camVal", "camCons"]) $(id).disabled = !m;
   for (const b of $("camViews").children) b.disabled = !m;
   try { m3ShapeUI(T); } catch {}
+  $("camShadeBtn").classList.toggle("on", !!(m && m.style === "shade"));
   if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; return; }
   $("camPersp").classList.toggle("on", m.cam.proj !== "ortho" && m.cam.proj !== "p2"); $("camP2").classList.toggle("on", m.cam.proj === "p2"); $("camOrtho").classList.toggle("on", m.cam.proj === "ortho");
   const lens = $("camLens"), lv = String(Math.round(m.cam.lens)); if (![...lens.options].some((o) => o.value === lv)) lens.add(new Option(`${lv} mm`, lv)); lens.value = lv; lens.disabled = m.cam.proj === "ortho";
@@ -1116,13 +1117,19 @@ $("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); c
 $("camOrtho").onclick = () => m3Change("orthographic", (m) => { m.cam.proj = "ortho"; return m; });
 $("camP2").onclick = () => m3Change("2-point perspective", (m) => { m.cam.proj = "p2"; m.cam.roll = 0; m.cam.el = Math.max(-P2_EL, Math.min(P2_EL, m.cam.el)); return m; });
 $("camLens").onchange = (e) => m3Change(`lens ${e.target.value} mm`, (m) => { const f0 = m3Fov(m.cam); m.cam.lens = +e.target.value; m.cam.dist *= Math.tan(f0 / 2) / Math.tan(m3Fov(m.cam) / 2); return m; }); // the model keeps its size in the picture: the camera moves in or out
-$("camStyle").onchange = (e) => { const T = m3Target(); m3Change(`look: ${e.target.selectedOptions[0].textContent}`, (m) => {
-  m.style = e.target.value;
+function m3SetLook(style, label, T = m3Target()) { return m3Change(label, (m) => {
+  if (style === "shade" && m.style !== "shade") m.lookBack = m.style || "clay"; /* (the Shading button turns back to it) */
+  m.style = style;
   if (m.style === "shade" && !m.wide && !m.scene && T) { /* the first time: a wider picture (the model keeps its size on the canvas), so its shadows have room */
     const f = 1.5, im = T.im, c = mPt(im.m, [im.w / 2, im.h / 2]); m.wide = f; m.cam.dist *= f;
     im.m = im.m.map((v, i) => i < 4 ? v * f : v); im.m[4] = c[0] - im.m[0] * im.w / 2 - im.m[2] * im.h / 2; im.m[5] = c[1] - im.m[1] * im.w / 2 - im.m[3] * im.h / 2;
   }
-  return m; }, T); };
+  return m; }, T); }
+$("camStyle").onchange = (e) => m3SetLook(e.target.value, `look: ${e.target.selectedOptions[0].textContent}`);
+$("camShadeBtn").onclick = () => { /* the shading study in one tap: this model shaded (again: its look before), or, with no model, the study set */
+  const T = m3Target(); if (!T) { insertShape("study"); return; }
+  const m = T.im.model; if (m.style === "shade") m3SetLook(m.lookBack && m.lookBack !== "shade" ? m.lookBack : "clay", "shading study off", T); else m3SetLook("shade", "shading study", T);
+};
 $("camSunSeg").onclick = (e) => { const b = e.target.closest("button[data-sun]"); if (!b) return; m3Change(`sun: ${b.textContent.trim()}`, (m) => { m.sun = { ...m3SunOf(m), ...M3_SUNS[b.dataset.sun] }; return m; }); };
 $("camMat").onchange = (e) => m3Change(`surface: ${e.target.selectedOptions[0].textContent}`, (m) => { m.mat = e.target.value; return m; });
 $("camVal").onchange = (e) => m3Change(`shading: ${e.target.selectedOptions[0].textContent}`, (m) => { m.values = e.target.value || undefined; return m; });
