@@ -4175,7 +4175,7 @@ function gridSnapPt(x, y, e) { // a grid point or vanishing point near (x, y)
   if (cgrid.type === "off" || !cgrid.snap || (e && (e.ctrlKey || e.metaKey))) return null;
   const r = SNAP_R.point / view.s;
   if (cgrid.vp) for (const [i, v] of cgrid.vp.entries()) if (Math.hypot(v[0] - x, v[1] - y) < r) return { x: v[0], y: v[1], k: "centre", label: "VP" + (i + 1) };
-  if (cgrid.cam) { const C = cgrid.cam, [W, D, H] = C.box; for (const X of [0, W]) for (const Y of [0, D]) for (const Z of [0, H]) { const q = pcamPt(C, X, Y, Z); if (Math.hypot(q[0] - x, q[1] - y) < r) return { x: q[0], y: q[1], k: "grid", label: "box corner" }; } }
+  if (cgrid.cam) { const C = cgrid.cam, [W, D, H] = C.box; for (const X of [0, W]) for (const Y of [0, D]) for (const Z of [0, H]) { const q = pcamPt(C, X, Y, Z); if (Math.hypot(q[0] - x, q[1] - y) < r) return { x: q[0], y: q[1], k: "grid", label: "box corner" }; } const q = pcamSnap(x, y, r); if (q) return q; }
   const q = gridNode(x, y);
   return q && Math.hypot(q[0] - x, q[1] - y) < r ? { x: q[0], y: q[1], k: "grid", label: "grid" } : null;
 }
@@ -4335,8 +4335,8 @@ function pcamOverlay(px) { // over the layers: tick numbers, the centre of visio
   ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.font = `bold ${10 * px}px -apple-system, system-ui, sans-serif`;
   if (C.mp) for (const m of pcamMPs(C)) { ctx.beginPath(); ctx.arc(m.p[0], m.p[1], 4 * px, 0, 7); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 1.2 * px; ctx.strokeStyle = "#8a63d2"; ctx.stroke(); ctx.fillStyle = "#8a63d2"; ctx.fillText(m.label, m.p[0] + 7 * px, m.p[1] - 9 * px); }
   const hd = (p, label) => { ctx.beginPath(); ctx.rect(p[0] - 5 * px, p[1] - 5 * px, 10 * px, 10 * px); ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 1.5 * px; ctx.strokeStyle = "#2f6fde"; ctx.stroke(); ctx.fillStyle = "#2f6fde"; ctx.fillText(label, p[0] + 9 * px, p[1] + 10 * px); };
-  if (C.a) hd([C.cx, C.yh], "CV · eye " + gridLen(C.g0 - C.yh));
-  else { ctx.fillStyle = "#e5484d"; ctx.fillText("eye " + gridLen(C.g0 - C.yh), C.cx + 9 * px, C.yh + 12 * px); }
+  if (C.a) hd([C.cx, C.yh], "CV · eye " + pcamFmt(C.g0 - C.yh));
+  else { ctx.fillStyle = "#e5484d"; ctx.fillText("eye " + pcamFmt(C.g0 - C.yh), C.cx + 9 * px, C.yh + 12 * px); }
   hd(pcamPt(C, 0, 0, 0), "");
   ctx.restore();
 }
@@ -4346,9 +4346,75 @@ function pcamHit(x, y) { // its handles (the vanishing points are hit as usual)
   if (C.a && Math.hypot(C.cx - x, C.yh - y) < r) return { t: "camCV" };
   return null;
 }
+// ── Measured perspective, phase 2: from the screen back to the box's space, and real lengths ──
+// The eye and the picture plane in box coordinates (X along face A, Y along face B, Z up, from the front corner on the floor).
+// A screen point lies on the picture plane (depth 0) at u = x, height g0 − y; the ray from the eye through it meets a plane.
+function pcamToBox(C, u, z) { const a = pcamRad(C), du = u - C.x0; return [du * Math.cos(a) + z * Math.sin(a), -du * Math.sin(a) + z * Math.cos(a)]; }
+function pcamEye(C) { const [X, Y] = pcamToBox(C, C.cx, -C.f); return [X, Y, C.g0 - C.yh]; }
+function pcamOnPlane(C, x, y, ax, v) { // the point on the plane (box coordinate ax = 0 | 1 | 2 equal to v) seen at screen (x, y), or null
+  const E = pcamEye(C), [qx, qy] = pcamToBox(C, x, 0), Q = [qx, qy, C.g0 - y], d = [Q[0] - E[0], Q[1] - E[1], Q[2] - E[2]];
+  if (Math.abs(d[ax]) < 1e-9) return null; const t = (v - E[ax]) / d[ax]; if (!(t > 1e-6)) return null; // parallel, or behind the eye
+  return [E[0] + d[0] * t, E[1] + d[1] * t, E[2] + d[2] * t];
+}
+function pcamPlane(C) { // the work plane: where a line that doesn't start on the box is measured → { ax, v, name }
+  const [W, D, H] = C.box, k = C.wp || "floor";
+  return k === "top" ? { ax: 2, v: H, name: "box top" } : k === "h" ? { ax: 2, v: C.wh > 0 ? C.wh : 0, name: "at " + pcamFmt(C.wh > 0 ? C.wh : 0) } : k === "ceil" ? { ax: 2, v: H, name: "ceiling" }
+    : k === "wallL" ? { ax: 0, v: 0, name: "left wall" } : k === "wallR" ? { ax: 0, v: W, name: "right wall" } : k === "back" ? { ax: 1, v: D, name: "back wall" } : { ax: 2, v: 0, name: "floor" };
+}
+function pcamFmt(v) { // a real length: feet and inches to ⅛″, else the document's unit
+  const u = units.unit; if (u !== "ft" && u !== "in") return fmtU(v);
+  const inch = Math.round(toU(Math.abs(v)) * (u === "ft" ? 12 : 1) * 8) / 8;
+  if (u === "in" || inch < 12) return gridInches(inch);
+  const f = Math.floor(inch / 12 + 1e-9), r = inch - 12 * f; return r < 1e-6 ? f + "′" : f + "′ " + gridInches(r);
+}
+function pcamEdgeAt(C, x, y, tol) { // a screen point on one of the box's edges → its point in box space, or null
+  let best = null;
+  for (const [p, q] of pcamEdges(C)) {
+    const P = pcamPt(C, ...p), Q = pcamPt(C, ...q), dx = Q[0] - P[0], dy = Q[1] - P[1], l2 = dx * dx + dy * dy; if (l2 < 1e-12) continue;
+    const t = Math.max(0, Math.min(1, ((x - P[0]) * dx + (y - P[1]) * dy) / l2)), d = Math.hypot(P[0] + dx * t - x, P[1] + dy * t - y);
+    if (d >= tol || (best && d >= best.d)) continue;
+    const ax = p[0] !== q[0] ? 0 : p[1] !== q[1] ? 1 : 2, lo = Math.min(p[ax], q[ax]), hi = Math.max(p[ax], q[ax]); let R;
+    if (ax === 2) R = [p[0], p[1], pcamHeightAt(C, p[0], p[1], P[1] + dy * t)]; // a vertical edge: the height at its depth
+    else { const S = pcamOnPlane(C, P[0] + dx * t, P[1] + dy * t, 2, p[2]); if (!S) continue; R = p.slice(); R[ax] = Math.max(lo, Math.min(hi, S[ax])); } // a level edge: where the ray meets its height
+    best = { d, P: R };
+  }
+  return best && best.P;
+}
+function pcamHeightAt(C, X, Y, y) { // the height seen at screen y on the vertical through box point (X, Y)
+  const a = pcamRad(C), z = X * Math.sin(a) + Y * Math.cos(a), s = C.f / (C.f + z); return C.g0 - C.yh - (y - C.yh) / s;
+}
+// A line A → B on the canvas, measured in the box's space: where A is (on a box edge, else on the work plane), then B along the
+// line's direction: a vertical keeps A's spot and changes the height; a line towards a vanishing point (or level in 1-point)
+// stays at A's height; any other direction stays in A's plane. → { len, on } (len in canvas units at true scale) or null.
+function pcamMeasure(A, B) {
+  const C = cgrid.cam; if (!C || !cgrid.vp) return null;
+  const tol = 6 / view.s, dx = B[0] - A[0], dy = B[1] - A[1], l = Math.hypot(dx, dy); if (l < 1e-9) return null;
+  const pl = pcamPlane(C); let A3 = pcamEdgeAt(C, A[0], A[1], tol), on = "box edge";
+  if (!A3) { A3 = pcamOnPlane(C, A[0], A[1], pl.ax, pl.v); on = pl.name; } if (!A3) return null;
+  const vert = Math.abs(dx) / l < 0.01, toVP = cgrid.vp.some((v) => Math.abs((v[0] - A[0]) * dy - (v[1] - A[1]) * dx) / Math.max(Math.hypot(v[0] - A[0], v[1] - A[1]), 1e-9) < 0.5 / view.s) || (!C.a && Math.abs(dy) / l < 0.01);
+  let B3;
+  if (vert) { const z = pcamHeightAt(C, A3[0], A3[1], B[1]); B3 = [A3[0], A3[1], z]; if (on === "box edge" || pl.ax === 2) on = "vertical"; }
+  else if (toVP || on === "box edge") B3 = pcamOnPlane(C, B[0], B[1], 2, A3[2]);
+  else B3 = pcamOnPlane(C, B[0], B[1], pl.ax, pl.v);
+  if (!B3) return null;
+  return { len: Math.hypot(B3[0] - A3[0], B3[1] - A3[1], B3[2] - A3[2]), on, A3, B3 };
+}
+function pcamSnap(x, y, r) { // grid points of the measured set-up near (x, y): steps along the box's edges, floor (and wall) grid crossings
+  const C = cgrid.cam, st = pcamStep(C); if (!st) return null; const [W, D, H] = C.box, R = (v) => Math.round(v / st) * st;
+  let best = null; const tryP = (X, Y, Z, label) => { const q = pcamPt(C, X, Y, Z), d = Math.hypot(q[0] - x, q[1] - y); if (d < r && (!best || d < best.d)) best = { x: q[0], y: q[1], k: "grid", label, d }; };
+  const e = pcamEdgeAt(C, x, y, r); if (e) { const ax = [0, 1, 2].find((i) => e[i] > 1e-6 && e[i] < C.box[i] - 1e-6), P = e.slice(); if (ax != null) P[ax] = Math.min(C.box[ax], R(P[ax])); tryP(...P, ax != null ? pcamFmt(P[ax]) + " mark" : "box corner"); }
+  const planes = [];
+  if (C.floor) planes.push([2, 0, C.room ? W : Math.ceil(W * 2.5 / st) * st, C.room ? D : Math.ceil(D * 2.5 / st) * st, "floor grid"]);
+  if (C.walls && C.room) planes.push([0, 0, D, H, "left wall"], [0, W, D, H, "right wall"], [1, D, W, H, "back wall"], [2, H, W, D, "ceiling"]);
+  for (const [ax, v, m0, m1, label] of planes) {
+    const p = pcamOnPlane(C, x, y, ax, v); if (!p) continue; const [i, j] = [0, 1, 2].filter((k) => k !== ax), P = p.slice();
+    P[i] = R(P[i]); P[j] = R(P[j]); if (P[i] < -1e-6 || P[i] > m0 + 1e-6 || P[j] < -1e-6 || P[j] > m1 + 1e-6) continue; tryP(...P, label);
+  }
+  return best;
+}
 function pcamLoad(G) { // a saved camera, checked
   if (!G || typeof G !== "object") return null; const n = (v) => Number.isFinite(+v) ? +v : null;
-  const C = { a: n(G.a), f: n(G.f), cx: n(G.cx), yh: n(G.yh), g0: n(G.g0), x0: n(G.x0), room: !!G.room, box: Array.isArray(G.box) ? G.box.map(n) : [], floor: G.floor !== false, walls: !!G.walls, cone: G.cone !== false, mp: G.mp !== false };
+  const C = { a: n(G.a), f: n(G.f), cx: n(G.cx), yh: n(G.yh), g0: n(G.g0), x0: n(G.x0), room: !!G.room, box: Array.isArray(G.box) ? G.box.map(n) : [], floor: G.floor !== false, walls: !!G.walls, cone: G.cone !== false, mp: G.mp !== false, wp: ["floor", "top", "h", "wallL", "wallR", "back", "ceil"].includes(G.wp) ? G.wp : "floor", wh: G.wh > 0 ? +G.wh : 0 };
   if ([C.a, C.f, C.cx, C.yh, C.g0, C.x0].some((v) => v == null) || C.box.length !== 3 || C.box.some((v) => !(v > 0)) || !(C.f > 0) || C.a < 0 || C.a >= 90) return null;
   return C;
 }
@@ -4626,7 +4692,7 @@ function canvasUI() {
   { const sel = $("cvGridPreset"), hit = [...sel.options].find((o) => { const [u, v, n] = o.value.split("|"); return u === gu && Math.abs(v - gv) < 1e-4 && +n === gsub; }); sel.value = hit ? hit.value : ""; }
   $("cvGridSizeRow").hidden = cgrid.type === "off" || cgrid.type === "p3"; $("cvGridPresetRow").hidden = $("cvGridSubRow").hidden = !gdiv;
   pcamUI();
-  $("cvGridHint").textContent = cgrid.cam ? (cgrid.cam.a ? "Measured 2-point: the front vertical edge (red) is true scale. Drag the square corner to move it all, CV to raise or lower your eye (and shift where you stand), VP1 / VP2 for the angle and distance. MP1 / MP2 carry lengths from the ground line to the edges." : "Measured 1-point: the front frame's bottom and left edges (red) are true scale. Drag the square corner to move it, VP1 for where you stand and your eye height. The distance points (DP) give 45° diagonals for depth.") : cgrid.link ? (cgrid.type === "axo" ? "From the 3D model (Ortho): lines parallel to its axes. Align: Line, Shape and Pen follow them. It follows the camera; any other grid type, or dragging a vanishing point, stops that." : `From the 3D model's camera (now ${cgrid.type === "p3" ? "3" : cgrid.type === "p2" ? "2" : "1"}-point): the vanishing points are the model's axes. Camera 2-Point keeps verticals vertical; Ortho gives parallel lines. Any other grid type, or dragging a vanishing point, stops following.`) : { off: "", square: "Snap: Line, Shape and Pen start/end on grid points. Align: Line and Shape lock to horizontal/vertical, and Pen strokes that head that way follow the line.", iso: "Isometric: lines at 30°, 150° and vertical. Snap: grid points. Align: Line, Shape and Pen follow those directions.", p1: "Drag VP1 (it moves the horizon). Align: Line, Shape and Pen follow lines towards VP1 and horizontal/vertical.", p2: "Drag VP1 or VP2 (both stay on the horizon). Align: Line, Shape and Pen follow lines towards them and verticals.", p3: "Drag the three vanishing points (VP1 and VP2 share the horizon). Align: Line, Shape and Pen follow lines towards each." }[cgrid.type] || "";
+  $("cvGridHint").textContent = cgrid.cam ? (cgrid.cam.a ? "Measured 2-point: the front vertical edge (red) is true scale. Drag the square corner to move it all, CV to raise or lower your eye (and shift where you stand), VP1 / VP2 for the angle and distance. MP1 / MP2 carry lengths from the ground line to the edges. Line, and Pen locked to a VP or vertical, show real lengths (from a box edge, else on the plane under 'measure on')." : "Measured 1-point: the front frame's bottom and left edges (red) are true scale. Drag the square corner to move it, VP1 for where you stand and your eye height. The distance points (DP) give 45° diagonals for depth. Line, and Pen locked to a VP or vertical, show real lengths (from a box edge, else on the plane under 'measure on').") : cgrid.link ? (cgrid.type === "axo" ? "From the 3D model (Ortho): lines parallel to its axes. Align: Line, Shape and Pen follow them. It follows the camera; any other grid type, or dragging a vanishing point, stops that." : `From the 3D model's camera (now ${cgrid.type === "p3" ? "3" : cgrid.type === "p2" ? "2" : "1"}-point): the vanishing points are the model's axes. Camera 2-Point keeps verticals vertical; Ortho gives parallel lines. Any other grid type, or dragging a vanishing point, stops following.`) : { off: "", square: "Snap: Line, Shape and Pen start/end on grid points. Align: Line and Shape lock to horizontal/vertical, and Pen strokes that head that way follow the line.", iso: "Isometric: lines at 30°, 150° and vertical. Snap: grid points. Align: Line, Shape and Pen follow those directions.", p1: "Drag VP1 (it moves the horizon). Align: Line, Shape and Pen follow lines towards VP1 and horizontal/vertical.", p2: "Drag VP1 or VP2 (both stay on the horizon). Align: Line, Shape and Pen follow lines towards them and verticals.", p3: "Drag the three vanishing points (VP1 and VP2 share the horizon). Align: Line, Shape and Pen follow lines towards each." }[cgrid.type] || "";
   $("cvCustomRow").hidden = $("cvFormat").value !== "Custom"; $("cvAbUnit").textContent = units.unit;
   $("cvOrient").textContent = abLandscape ? "▭" : "▯"; $("cvOrient").title = abLandscape ? "Landscape (click for portrait)" : "Portrait (click for landscape)";
   const list = $("cvAbList"); list.textContent = "";
@@ -4682,6 +4748,8 @@ function pcamUI() {
   $("cvCamView").value = v; $("cvCamAng").value = +C.a.toFixed(1); $("cvCamAng").disabled = !C.a;
   $("cvCamW").value = r(C.box[0]); $("cvCamD").value = r(C.box[1]); $("cvCamH").value = r(C.box[2]); $("cvCamU").textContent = units.unit;
   $("cvCamEye").value = r(C.g0 - C.yh); $("cvCamDist").value = r(C.f);
+  const wo = $("cvCamWp"); for (const o of wo.options) o.hidden = ["wallL", "wallR", "back", "ceil"].includes(o.value) ? !C.room : o.value === "top" ? C.room : false;
+  wo.value = C.wp || "floor"; $("cvCamWhL").hidden = wo.value !== "h"; $("cvCamWh").value = r(C.wh || 0);
   $("cvCamFloor").checked = C.floor; $("cvCamWalls").checked = C.walls; $("cvCamWalls").parentElement.hidden = !C.room; $("cvCamCone").checked = C.cone; $("cvCamMP").checked = C.mp;
 }
 function pcamSet(fn) { if (!cgrid.cam) return; fn(cgrid.cam); pcamApply(); canvasUI(); changed(); draw(); }
@@ -4692,8 +4760,10 @@ $("cvCamAng").onchange = (e) => { const v = +e.target.value; if (v > 0 && v < 90
 $("cvCamEye").onchange = (e) => { const v = +e.target.value; if (Number.isFinite(v)) pcamSet((C) => { C.yh = C.g0 - fromU(v); }); };
 $("cvCamDist").onchange = (e) => { const v = fromU(+e.target.value); if (v > 0) pcamSet((C) => { C.f = v; }); else canvasUI(); };
 for (const [id, k] of [["cvCamFloor", "floor"], ["cvCamWalls", "walls"], ["cvCamCone", "cone"], ["cvCamMP", "mp"]]) $(id).onchange = (e) => pcamSet((C) => { C[k] = e.target.checked; });
+$("cvCamWp").onchange = (e) => pcamSet((C) => { C.wp = e.target.value; if (C.wp === "h" && !(C.wh > 0)) C.wh = C.box[2] / 2; });
+$("cvCamWh").onchange = (e) => { const v = fromU(+e.target.value); if (v >= 0) pcamSet((C) => { C.wh = v; }); else canvasUI(); };
 $("cvCamReset").onclick = () => pcamSet(() => pcamNew($("cvCamView").value === "custom" ? String(cgrid.cam.a) : $("cvCamView").value));
-for (const id of ["cvCamAng", "cvCamW", "cvCamD", "cvCamH", "cvCamEye", "cvCamDist"]) $(id).onkeydown = (e) => e.stopPropagation();
+for (const id of ["cvCamWh", "cvCamAng", "cvCamW", "cvCamD", "cvCamH", "cvCamEye", "cvCamDist"]) $(id).onkeydown = (e) => e.stopPropagation();
 $("cvGridSnap").onchange = (e) => { cgrid.snap = e.target.checked; changed(); };
 $("cvGridAlign").onchange = (e) => { cgrid.align = e.target.checked; changed(); };
 $("cvGridSize").onchange = (e) => { const v = gridFromU(+e.target.value); if (v > 0) cgrid.size = v; canvasUI(); changed(); draw(); };
@@ -12821,7 +12891,8 @@ function drawShapeOverlay(px) {
   if (g || lg) { // size readout next to the pointer
     const r = g ? liveShape(g) : { t: "line", a: lg.pts[0], b: lg.pts[1] };
     const what = hit && hit.k ? (hit.label || (hit.s ? "symmetry centre" : hit.g ? (hit.k === "on" ? "on guide" : "guide " + hit.k) : hit.k)) : "";
-    const txt = (lg && lg.typed != null ? `length ${lg.typed || "…"}${units.unit !== "px" ? " " + units.unit : ""} ⏎ on release · ` : "") + shapeReadout(r) + (what ? `  · ${what}` : ""), at = lg ? lg.pts[1] : isPolyMode(g.mode) ? g.cur : g.phase === 2 ? g.bulge : g.b;
+    const pm = lg && cgrid.cam && pcamMeasure(lg.pts[0], lg.pts[1]); // measured perspective: the real length, in the box's space
+    const txt = (lg && lg.typed != null ? `length ${lg.typed || "…"}${units.unit !== "px" ? " " + units.unit : ""} ⏎ on release · ` : "") + (pm ? `${pcamFmt(pm.len)} · ${pm.on}` : shapeReadout(r)) + (what ? `  · ${what}` : ""), at = lg ? lg.pts[1] : isPolyMode(g.mode) ? g.cur : g.phase === 2 ? g.bulge : g.b;
     if (txt && at) readoutTag(txt, at);
   }
 }
@@ -12834,7 +12905,9 @@ function readoutTag(txt, at, off = 0) { // a dark label next to the pointer (wor
 }
 // The Pen's stroke length while drawing (along the points so far; a held-to-shape stroke: its shape's length or perimeter).
 function drawPenLen() {
-  const g = live && live.kind === "pen" ? live : null; if (!prefs.penLen || !g || !g.pts || g.pts.length < 2) return; /* the Pen's "length while drawing" */
+  const g = live && live.kind === "pen" ? live : null; if (!g || !g.pts || g.pts.length < 2) return;
+  if (cgrid.cam && g.glock && g.glock.t * view.s > 4) { const pm = pcamMeasure(g.glock.A, g.pts[g.pts.length - 1]); if (pm) { readoutTag(`${pcamFmt(pm.len)} · ${pm.on}`, g.pts[g.pts.length - 1]); return; } } // locked onto a measured perspective line: its real length
+  if (!prefs.penLen) return; /* the Pen's "length while drawing" */
   const at = g.pts[g.pts.length - 1];
   let L = 0; for (let k = 1; k < g.pts.length; k++) L += Math.hypot(g.pts[k][0] - g.pts[k - 1][0], g.pts[k][1] - g.pts[k - 1][1]);
   if (L * view.s < 4) return; // a tap or a dot: nothing to measure

@@ -1,6 +1,6 @@
 # Plan: measured perspective (rooms, cubes, floor grids, true lengths)
 
-Status: phase 1 done on branch `measured-perspective` (2026-12-12); phase 2 in progress
+Status: on branch `measured-perspective`: phase 1 done (2026-12-12), phase 2 done (2026-12-12, readout and snapping; typed lengths are phase 3)
 
 ## Why
 
