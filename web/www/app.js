@@ -2329,6 +2329,7 @@ function drawNow() {
   drawPenSnap(px); drawPenLen();
   drawCombs(px);
   drawSelCVs(px);
+  try { m3ConsDraw(ctx, px); } catch {} /* (the shadow construction's sun line and VPs, model3d.js) */
   try { m3GizmoDraw(ctx, px); } catch {} /* (the 3D model's axis handles, model3d.js) */
   drawFshapeLive(px);
   drawArray(px);

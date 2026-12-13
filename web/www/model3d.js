@@ -431,7 +431,7 @@ function m3Construct(S, g, dir) {
   const lvpH = hp(dir.x, dir.y, dir.z, 0), hz = Math.hypot(dir.x, dir.z) > 1e-3, svpH = hz ? hp(-dir.x, 0, -dir.z, 0) : null, lvp = fin(lvpH), svp = svpH && fin(svpH);
   const shadowOf = (p) => p.clone().addScaledVector(dir, -(p.y - fy) / dir.y);
   const inPic = (p) => !!p && p[0] > -w * 0.02 && p[0] < w * 1.02 && p[1] > -h * 0.02 && p[1] < h * 1.02;
-  const lw = Math.max(1, h / 800), RAY = "#c4462a", GRD = "#2f64a8";
+  const lw = Math.max(1, h / 800), RAY = "#c4462a", GRD = "#2f64a8"; S.cons = null;
   g.save(); g.lineCap = "round";
   const line = (pts, col, dash, wd = lw) => { g.strokeStyle = col; g.lineWidth = wd; g.setLineDash(dash ? [lw * 7, lw * 5] : []); g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.stroke(); };
   const span = (a, b, vp) => { /* the line through a and b, from whichever of a, b and its vanishing point is furthest to the other end */
@@ -451,6 +451,11 @@ function m3Construct(S, g, dir) {
     if (ym < 0 || ym > h) label(ym < 0 ? "horizon ↑ above the picture" : "horizon ↓ below the picture", [lw * 6, ym < 0 ? h * 0.04 : h - lw * 6], "#6b665e");
     else { line([[0, y(0)], [w, y(w)]], "#4f4b45", false, lw * 1.4); label("horizon", [lw * 6, y(lw * 6)], "#6b665e"); } }
   if (dir.y <= 0.02) { g.restore(); return; } /* (the sun at or below the horizon casts no shadow on the ground) */
+  /* the sun line: the light and shadow vanishing points lie on one vertical vanishing line (through the verticals' VP) — drawn on the
+     canvas by m3ConsDraw, so it and its VPs show beyond the picture's edge too; kept here in the picture's 0…1 coordinates */
+  { const vvH = hp(0, 1, 0, 0), vv = fin(vvH), nz = (p) => p && [p[0] / w, p[1] / h], A = svp || lvp;
+    if (hz && A) { const d = vv ? [vv[0] - A[0], vv[1] - A[1]] : [vvH[0], vvH[1]], L = Math.hypot(d[0], d[1]) || 1;
+      S.cons = { a: nz(A), d: [d[0] / L / w, d[1] / L / h], lvp: nz(lvp), svp: nz(svp) }; } }
   /* the parts: each study object, else the whole model; their key points and shadow outlines */
   const parts = []; E.root.traverse((o) => { if (o.userData && o.userData.part && o.userData.part !== "study") parts.push(o); });
   if (!parts.length) parts.push(E.root);
@@ -476,9 +481,7 @@ function m3Construct(S, g, dir) {
       dot(t, RAY, lw * 2.4); dot(b, GRD, lw * 2.4); dot(s, RAY);
     }
   }
-  if (inPic(lvp)) { dot(lvp, RAY, lw * 5); label("light VP", lvp, RAY); }
-  if (inPic(svp)) { dot(svp, GRD, lw * 5); label("shadow VP", svp, GRD); }
-  g.restore();
+  g.restore(); /* (the light and shadow VPs are drawn on the canvas with the sun line: m3ConsDraw) */
 }
 function m3RenderNow(im, scale = 1) { // → a canvas with the model as the camera sees it; full size also finds its snap points
   const S = m3Setup(im, scale), { R, scene, C, E, w, h } = S, st = im.model.style || "clay";
@@ -490,6 +493,7 @@ function m3RenderNow(im, scale = 1) { // → a canvas with the model as the came
   else if (st === "texedges") { pass("color"); g.drawImage(R.domElement, 0, 0); pass("edges"); thick(); } // its textures with its edges (and silhouettes) on top, to trace
   else if (st === "shade") m3Shade(S, im.model, scale, g);
   else { pass(st); g.drawImage(R.domElement, 0, 0); }
+  im._cons = st === "shade" && S.cons || null; /* (the sun line and its VPs, for m3ConsDraw) */
   if (scale === 1) { try { im.snap = m3SnapCompute(im, S); } catch (e) { console.warn("3D snap points:", e); im.snap = { pts: [], segs: [] }; } }
   scene.remove(E.root); return out;
 }
@@ -1065,6 +1069,23 @@ function m3GizmoDraw(ctx, px) {
     ctx.fillStyle = o.col; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.75 * px; ctx.beginPath(); ctx.arc(o.end[0], o.end[1], 9.5 * px, 0, 7); ctx.stroke(); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.fillText(o.lab, o.end[0], o.end[1] + px * 0.5); });
   ctx.restore();
+}
+// The shadow construction's sun line, on the canvas: the vertical vanishing line through the light VP and the shadow VP (on the
+// horizon), drawn across the view like the grid's own lines so both VPs show even when they lie outside the model's picture.
+function m3ConsDraw(ctx, px) {
+  for (const L of layers) { if (L.kind !== "paint" || !shown(L)) continue;
+    for (const im of imgsOf(L)) { const c = im._cons; if (!c || !im.model || !im.model.cons || im.q || im.lat) continue;
+      const W = (p) => mPt(im.m, [p[0] * im.w, p[1] * im.h]), a = W(c.a), b = W([c.a[0] + c.d[0], c.a[1] + c.d[1]]), dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, k = 1e5 * px / l;
+      ctx.save(); ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 3 * px; ctx.beginPath(); ctx.moveTo(a[0] - dx * k, a[1] - dy * k); ctx.lineTo(a[0] + dx * k, a[1] + dy * k); ctx.stroke();
+      ctx.strokeStyle = "#c4462a"; ctx.lineWidth = 1.25 * px; ctx.setLineDash([7 * px, 5 * px]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = `600 ${11 * px}px system-ui,sans-serif`; ctx.textBaseline = "middle";
+      for (const [p, col, t] of [[c.lvp, "#c4462a", "light VP"], [c.svp, "#2f64a8", "shadow VP"]]) { if (!p) continue; const q = W(p);
+        ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = col; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.arc(q[0], q[1], 6 * px, 0, 7); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(q[0], q[1], 2 * px, 0, 7); ctx.fill();
+        const X = ctx.getTransform(), rt = X.a * q[0] + X.c * q[1] + X.e > ctx.canvas.width * 0.8, tx = q[0] + (rt ? -10 : 10) * px; ctx.textAlign = rt ? "right" : "left"; /* (near the right edge: the label goes on its left) */
+        ctx.lineWidth = 3 * px; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(t, tx, q[1]); ctx.fillStyle = col; ctx.fillText(t, tx, q[1]); }
+      ctx.restore(); } }
 }
 function m3AxisT(S, X0, a, u, q, R) { // the distance t along axis a from X0 whose picture is q (canvas units) along u from where it began
   const zz0 = -X0[2], lim = (zz0 - R * 0.15) / Math.max(Math.abs(a[2]), 1e-9), lo0 = a[2] > 0 ? -1e4 * R : -lim, hi0 = a[2] > 0 ? lim : 1e4 * R, /* (a[2] > 0: moving that way comes towards the camera, so the far end is limited; else the near end) */ c0 = m3Proj(S, X0);
