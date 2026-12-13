@@ -100,7 +100,8 @@
   move("docName", TL); TL.append(el("span", { class: "uisep" }));
   for (const id of ["undo", "redo"]) { const b = move(id, TL); b.classList.add("uib"); b.innerHTML = SV(I[id]); }
   const popMenu = pop("uiPopMenu");
-  popMenu.append(mi("Drawings…", () => { closePop(); libShow(); }), mi("New drawing", () => { closePop(); libNew(); }), hr());
+  const pDemo = (k, nm) => mi(nm, async () => { closePop(); await libFlush(true); await perspDemo(k); libLoaded(null, nm, null); libFlush(true); }); /* each a drawing of its own, like the quick tour */
+  popMenu.append(mi("Drawings…", () => { closePop(); libShow(); }), mi("New drawing", () => { closePop(); libNew(); }), pDemo("room", "Perspective demo: room"), pDemo("product", "Perspective demo: product"), hr());
   for (const [id, k] of [["open", "⌘O"], ["save", "⌘S"], ["export", ""], ["importImg", ""], ["importModel", ""]]) { const b = move(id, popMenu); b.classList.add("uimi"); if (k) b.insertAdjacentHTML("beforeend", `<span class="k">${k}</span>`); }
   $("importImg").firstChild.textContent = "Import image…";
   { /* 3D shapes to sketch over (model3d.js builds them): a small picker, each shape at its real size, sizes editable in the Camera bar */

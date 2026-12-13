@@ -4827,6 +4827,12 @@ $("cvAbAdd").onclick = abNew;
 $("cvUnit").onchange = (e) => { units.unit = e.target.value; if (units.unit === "px") units.scale = 1; canvasUI(); changed(); draw(); dimsPanelRefresh(); };
 $("cvScale").onchange = (e) => { const v = +e.target.value; if (v > 0) setDrawingScale(v); canvasUI(); changed(); draw(); dimsPanelRefresh(); };
 $("cvGrid").onchange = (e) => {
+  if (e.target.value.startsWith("cam:")) { /* a measured set-up straight from the menu */
+    const v = e.target.value.slice(4); cgrid.link = null; cgrid.camOff = null; try { camUI(); } catch {}
+    pcamNew(v === "p3" ? "45" : v); if (v === "p3") { pcamSetTilt(cgrid.cam, 20); pcamApply(); }
+    toast(`${v === "room" ? "A room" : "A box"} to scale: drag the vanishing points or the square front corner; the line tool reads real lengths. Sizes, eye height and more boxes are in this Grid panel.`);
+    canvasUI(); changed(); draw(); return;
+  }
   if (e.target.value === "model") { /* follow a 3D model's camera: the selected one, else the active layer's, else the topmost */
     let T = null; try { T = m3Target(); } catch {}
     if (!T) for (let i = layers.length - 1; i >= 0 && !T; i--) { const L = layers[i]; if (L.kind !== "paint") continue; const A = imgsOf(L).filter((x) => x.model); if (A.length) T = { L, im: A[A.length - 1] }; }
@@ -8557,6 +8563,78 @@ function demo() {
   layersPanel(); draw();
   newDocument();
   toast("A quick tour of Sketch Proto: everything on it is live. Select a circle and drag it: the colours and the hatching follow.");
+}
+// Perspective demos (menu): the measured perspective in use. "room": a 10 ft room in 1-point with a table, a cabinet and a
+// 3D chair; "product": a box in 2-point 30/60 with a part on top, measured details, dimensions and a 3D cylinder beside it.
+async function perspDemo(kind) {
+  const room = kind !== "product", MM = 96 / 25.4, red = "#c0392b", blue = "#2f6fd6", ink = "#1d1d1f", note = "#55555b";
+  reset(); units = { unit: room ? "ft" : "mm", scale: 1 };
+  const meas = addLayer("Measured lines", false); setActive(meas);
+  pcamNew(room ? "room" : "30"); const C = cgrid.cam;
+  if (!room) { const S = C.box[0], B = pcamMM(100), g = C.g0 - 0.55 * S + 0.55 * B; Object.assign(C, { box: [B, 0.6 * B, 1.5 * B], g0: g, yh: g - 2.6 * B, f: 5 * B }); cgrid.size = pcamMM(20); } /* a 100 × 60 × 150 mm speaker, seen from a little above */
+  const u = room ? fromU(1) : pcamMM(10); /* room: 1 ft; product: 1 cm */
+  const [BW] = C.box, sz = BW / (room ? 36 : 24), P = (x, y, z) => pcamPt(C, x * u, y * u, z * u);
+  const poly = (L, pts, closed, col, w) => on(L, () => addPts((closed ? [...pts, pts[0]] : pts).flatMap((q) => P(...q)), 0, col, w));
+  const ring = (L, c, r, ax, col, w) => { const pts = []; for (let i = 0; i <= 64; i++) { const t = i / 64 * 2 * Math.PI, a = r * Math.cos(t), b = r * Math.sin(t); pts.push(...P(...(ax === "y" ? [c[0] + a, c[1], c[2] + b] : [c[0], c[1] + a, c[2] + b]))); } on(L, () => addPts(pts, 1, col, w)); };
+  const ds = { size: sz * 0.8, lw: sz * 0.8 / 14, color: blue, tpos: "above", prec: null, unit: true, text: "", term: "arrow" };
+  const dim = (p, q, o) => { const A = p.map((v) => v * u), B = q.map((v) => v * u); dims.push({ t: "lin", a: pcamPt(C, ...A), b: pcamPt(C, ...B), o: o * sz, dir: "aligned", ...ds, p3: [A, B] }); };
+  const T = (x, y, str, size = sz, o = {}) => texts.push({ x, y, str, font: "osifont", size, bold: !!o.bold, italic: false, align: "left", color: o.color || note, lh: 1.3 });
+  if (room) {
+    C.cone = true; C.boxes = [{ p: [3.5 * u, 4 * u, 0], s: [3 * u, 2 * u, 2.5 * u] }, { p: [0.5 * u, 8.5 * u, 0], s: [3 * u, 1.5 * u, 6 * u] }];
+    poly(meas, [[2.5, 3, 0], [7.5, 3, 0], [7.5, 7, 0], [2.5, 7, 0]], true, red, 0.35 * MM); /* a 5′ × 4′ rug */
+    poly(meas, [[10, 3, 3], [10, 7, 3], [10, 7, 7], [10, 3, 7]], true, red, 0.35 * MM); poly(meas, [[10, 5, 3], [10, 5, 7]], false, red, 0.25 * MM); /* a 4′ × 4′ window, right wall */
+    poly(meas, [[6, 10, 0], [6, 10, 7], [9, 10, 7], [9, 10, 0]], false, red, 0.35 * MM); /* a 3′ × 7′ door, back wall */
+    poly(meas, [[0, 2, 4], [0, 5, 4], [0, 5, 6], [0, 2, 6]], true, red, 0.35 * MM); /* a 3′ × 2′ picture, left wall */
+  } else {
+    C.boxes = [{ p: [1.5 * u, 1 * u, 15 * u], s: [7 * u, 4 * u, 1 * u] }]; /* a handle block on top */
+    ring(meas, [5, 0, 6], 3.2, "y", red, 0.35 * MM); ring(meas, [5, 0, 11.8], 1.3, "y", red, 0.35 * MM); /* woofer and tweeter on the front face */
+    poly(meas, [[0, 0, 13.5], [0, 6, 13.5]], false, red, 0.25 * MM); poly(meas, [[0, 0, 1.5], [0, 6, 1.5]], false, red, 0.25 * MM); /* grooves round the side */
+    poly(meas, [[0, 1, 4], [0, 5, 4], [0, 5, 6], [0, 1, 6]], true, red, 0.3 * MM); /* a port on the side */
+  }
+  pcamApply();
+  const lines = addLayer("Line art", false); setActive(lines); /* (the 3D model's layer goes in between, under the line art) */
+  for (const [p, q, hid, b] of pcamAllEdges(C)) if (!hid && (!room || b.i >= 0)) on(lines, () => addPts([...pcamPt(C, ...p), ...pcamPt(C, ...q)], 0, ink, 0.5 * MM));
+  if (room) {
+    dim([0, 0, 0], [10, 0, 0], 1.2); dim([0, 0, 0], [0, 0, 10], -1.2); dim([3.5, 4, 2.5], [6.5, 4, 2.5], 1); dim([6.5, 4, 0], [6.5, 4, 2.5], -1);
+    dim([10, 3, 7], [10, 7, 7], -1); dim([9, 10, 0], [9, 10, 7], -1); dim([7.5, 3, 0], [7.5, 7, 0], -1);
+  } else {
+    dim([0, 0, 0], [10, 0, 0], 1.3); dim([0, 0, 0], [0, 6, 0], -1.3); dim([10, 0, 0], [10, 0, 15], -1.3); dim([1.8, 0, 6], [8.2, 0, 6], 1);
+  }
+  const fr = P(...(room ? [10, 0, 10] : [10, 0, 15])), x0 = Math.max(fr[0], ...[P(10, room ? 10 : 6, 0)[0], P(0, room ? 10 : 6, 0)[0]], ...(room ? [] : [P(24, 0, 0)[0], P(24, 0, 12)[0]])) + sz * 4, y0 = Math.min(fr[1], P(...(room ? [0, 0, 10] : [0, 6, 15]))[1]);
+  const notes = room ? [
+    ["Measured perspective: a room to scale", "", true],
+    ["1  The set-up", "Grid menu → to scale → room, 1-point: a 10′ cube\nroom, eye height 5′ 6″, a 1′ floor grid and wall grids.\nThe red ticks on the front edges are true scale."],
+    ["2  Change it", "Drag the vanishing point or the square front\ncorner. Sizes, eye height and viewing distance:\nGrid panel (open the Grid chip's menu)."],
+    ["3  Furniture", "+ box in the Grid panel: a 3′ × 2′ × 2′6″ table and\na 3′ × 1′6″ × 6′ cabinet. Their edges were inked\nwith Draw box as lines (black)."],
+    ["4  Measured lines (red)", "A 5′ × 4′ rug, a 4′ window, a 3′ × 7′ door, a picture.\nLine tool: a line from the box, a grid crossing or a\nwall reads its real length; type one to get it exact."],
+    ["5  Dimensions (blue)", "Dimension tool along a measured line: it reads\nthe real length and follows the camera."],
+    ["6  3D in the room", "Insert 3D shape → chair, then lock to grid (Camera):\nit stands on the floor at real size. Drag its X / Y\nhandles to move it in 1′ steps."],
+  ] : [
+    ["Measured perspective: a product to scale", "", true],
+    ["1  The set-up", "Grid menu → to scale → box, 2-point 30/60 (or\n45/45, or 3-point from above). The red ticks on the\nfront vertical edge are true scale."],
+    ["2  Change it", "Drag a vanishing point (distance and angle) or the\nsquare corner. Size, angle, tilt (3-point), eye height:\nGrid panel."],
+    ["3  More boxes", "+ box: the handle block sits on top (its \"up\" is\nthe box's height). All edges inked with Draw box\nas lines; hidden edges are left out."],
+    ["4  Measured details (red)", "Woofer, tweeter, port and grooves drawn on the\nfaces at real size: circles in perspective are\nexact ellipses."],
+    ["5  Dimensions (blue)", "Width, depth, height and the woofer: they read the\nreal length and follow the camera."],
+    ["6  3D beside it", "Insert 3D shape → cylinder, lock to grid (Camera):\nit stands on the same ground at real size,\n50 mm to the right of the box."],
+  ];
+  let y = y0; for (const [h, body, title] of notes) { T(x0, y, h, title ? sz * 1.5 : sz * 1.1, { bold: true, color: ink }); y += sz * (title ? 2.6 : 1.7); if (body) { T(x0, y, body); y += sz * 1.3 * (body.split("\n").length) + sz * 1.2; } }
+  W.fc_resolve(); refresh(meas); on(lines, () => W.fc_resolve()); refresh(lines); W.fc_use_layer(lines); annNormalize(lines);
+  try { setActive(meas); await insertShape(room ? "chair" : "cylinder"); const T3 = m3Target(); /* its layer: above Measured lines, under the Line art */
+    if (T3) { m3Lock(T3); for (let i = 0; i < 60 && !T3.im.model.scene; i++) await new Promise((r) => setTimeout(r, 50));
+      const E = M3.cache.get(T3.im.model.mid), k = m3CPM(), at = room ? [6.5 * u / k, 7.2 * u / k, -E.floor] : [0.19, 0, -E.floor]; /* (metres: the 80 mm cylinder 50 mm beside the box, in line with its front) */
+      if (T3.im.model.scene) { if (room) T3.im.model = { ...T3.im.model, spin: 180 }; const n = m3PlaceAt(T3.im, at); if (n) T3.im.model = { ...T3.im.model, scene: n }; } }
+  } catch (e) { console.warn("perspective demo 3D:", e); }
+  setActive(lines); setTool("line"); undo.length = 0; redo.length = 0;
+  { /* the view: the whole set-up (its front frame, the boxes, the 3D model beside it) and the notes */
+    const pts = pcamAll(C).flatMap((b) => [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => pcamPt(C, b.p[0] + i * b.s[0], b.p[1] + j * b.s[1], b.p[2] + k * b.s[2])))));
+    if (!room) pts.push(P(24, 0, 0), P(24, 0, 12), P(16, 4, 0)); pts.push([x0 + sz * 27, y0], [x0, y]);
+    const X0 = Math.min(...pts.map((q) => q[0])) - sz * 2, X1 = Math.max(...pts.map((q) => q[0])) + sz, Y0 = Math.min(...pts.map((q) => q[1])) - sz * 2, Y1 = Math.max(...pts.map((q) => q[1])) + sz * 3;
+    const side = innerWidth > 760 ? $("side").getBoundingClientRect().width + 24 : 0, top = Math.max(($("uiCtx") || $("bar")).getBoundingClientRect().bottom, 62) + 16, bot = 90, lft = 100, w = innerWidth - lft - 24 - side, h = innerHeight - top - bot;
+    view.r = 0; view.s = Math.min(w / (X1 - X0), h / (Y1 - Y0)); view.x = lft + (w - (X1 - X0) * view.s) / 2 - X0 * view.s; view.y = top + (h - (Y1 - Y0) * view.s) / 2 - Y0 * view.s;
+  }
+  layersPanel(); canvasUI(); draw(); newDocument();
+  toast(room ? "A room to scale: try the Line tool from the floor grid or a wall, or drag the vanishing point." : "A product to scale: try the Line tool from an edge, or change the view in the Grid panel (45/45, tilt).");
 }
 // The demo's tour: a title, a short note under each part, the pens at their real sizes, a CV curve with its comb and
 // CVs, a 3D model with its perspective lines, a part with dimensions in mm. Built on the Line art layer (strokes,
