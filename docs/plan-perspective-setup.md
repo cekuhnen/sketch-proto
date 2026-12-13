@@ -1,6 +1,6 @@
 # Plan: measured perspective (rooms, cubes, floor grids, true lengths)
 
-Status: on branch `measured-perspective`: phase 1 done (2026-12-12), phase 2 done (2026-12-12, readout and snapping; typed lengths are phase 3)
+Status: on branch `measured-perspective`: phase 1 done (2026-12-12), phase 2 done (2026-12-12, readout and snapping), phase 3 done (2026-12-12: typed / fixed / re-typed Line lengths in perspective, perspective dimensions that keep their 3D ends and follow the camera, "Draw box as lines"; the Grid button parks the set-up while the grid is off). Not done: typed lengths for the Pen.
 
 ## Why
 
