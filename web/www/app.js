@@ -4176,7 +4176,7 @@ function gridSnapPt(x, y, e) { // a grid point or vanishing point near (x, y)
   if (cgrid.type === "off" || !cgrid.snap || (e && (e.ctrlKey || e.metaKey))) return null;
   const r = SNAP_R.point / view.s;
   if (cgrid.vp) for (const [i, v] of cgrid.vp.entries()) if (Math.hypot(v[0] - x, v[1] - y) < r) return { x: v[0], y: v[1], k: "centre", label: "VP" + (i + 1) };
-  if (cgrid.cam) { const C = cgrid.cam, [W, D, H] = C.box; for (const X of [0, W]) for (const Y of [0, D]) for (const Z of [0, H]) { const q = pcamPt(C, X, Y, Z); if (Math.hypot(q[0] - x, q[1] - y) < r) return { x: q[0], y: q[1], k: "grid", label: "box corner" }; } const q = pcamSnap(x, y, r); if (q) return q; }
+  if (cgrid.cam) { const C = cgrid.cam; for (const b of pcamAll(C)) for (const X of [0, b.s[0]]) for (const Y of [0, b.s[1]]) for (const Z of [0, b.s[2]]) { const q = pcamPt(C, b.p[0] + X, b.p[1] + Y, b.p[2] + Z); if (Math.hypot(q[0] - x, q[1] - y) < r) return { x: q[0], y: q[1], k: "grid", label: "box corner" }; } const q = pcamSnap(x, y, r); if (q) return q; }
   const q = gridNode(x, y);
   return q && Math.hypot(q[0] - x, q[1] - y) < r ? { x: q[0], y: q[1], k: "grid", label: "grid" } : null;
 }
@@ -4283,6 +4283,7 @@ function pcamSolve(C, vl, vr) { // 2-point: f and the angle from the two vanishi
 }
 function pcamDrag(h, p) { // a vanishing point, the centre of vision (CV) or the front corner (O)
   const C = cgrid.cam, V = pcamVPs(C), m = 12 / view.s;
+  if (h.t === "camBox") { const b = C.boxes && C.boxes[h.i], Q = b && pcamOnPlane(C, p[0], p[1], 2, b.p[2]); if (Q) { const st = cgrid.snap !== false && pcamStep(C), R = (v) => st ? Math.round(v / st) * st : v; b.p[0] = R(Q[0]); b.p[1] = R(Q[1]); } return; } // another box: across its floor (on the grid steps)
   if (h.t === "camO") { const O = pcamPt(C, 0, 0, 0), dx = p[0] - O[0], dy = p[1] - O[1]; C.x0 += dx; C.cx += dx; C.g0 += dy; C.yh += dy; } // the whole set-up
   else if (C.t && h.i === 2) { /* VP3: the tilt (its distance from the horizon is 2f / sin 2t; nearest at 45°) */ const d = p[1] - C.yh, q = Math.min(1, 2 * C.f / Math.max(Math.abs(d), 1e-9)); C.t = Math.sign(d || 1) * Math.max(1, Math.asin(q) * 90 / Math.PI); }
   else if (!C.a || h.t === "camCV") { // 1-point VP = CV: where you look from, and the horizon; 2-point CV: between the VPs (they stay)
@@ -4294,17 +4295,23 @@ function pcamDrag(h, p) { // a vanishing point, the centre of vision (CV) or the
   }
   pcamApply();
 }
-function pcamEdges(C) { // the box's 12 edges [p, q, hidden] in box coordinates; hidden: both faces turned away (a room: none)
-  const [W, D, H] = C.box, [Xe, Ye, Ze] = pcamEye(C); // the eye in box coordinates
+function pcamEdges(C) { return pcamBoxEdges(C, [0, 0, 0], C.box, C.room); } // the main box's (or room's) 12 edges
+function pcamBoxEdges(C, o, S, room) { // a box's 12 edges [p, q, hidden] in box coordinates (o: its corner nearest the origin, S: its size); hidden: both faces turned away (a room: none)
+  const [W, D, H] = S, E0 = pcamEye(C), [Xe, Ye, Ze] = [E0[0] - o[0], E0[1] - o[1], E0[2] - o[2]]; // the eye, from the box's corner
   const vis = { x0: Xe < 0, x1: Xe > W, y0: Ye < 0, y1: Ye > D, z0: Ze < 0, z1: Ze > H };
   const out = [], f = (q, k) => (k === "x" ? (q[0] ? "x1" : "x0") : k === "y" ? (q[1] ? "y1" : "y0") : (q[2] ? "z1" : "z0"));
   for (const x of [0, W]) for (const y of [0, D]) for (const z of [0, H]) {
     const q = [x, y, z];
     if (!x) out.push([q, [W, y, z]]); if (!y) out.push([q, [x, D, z]]); if (!z) out.push([q, [x, y, H]]);
   }
-  for (const E of out) { const [p, q] = E, ax = p[0] !== q[0] ? "x" : p[1] !== q[1] ? "y" : "z", other = ["x", "y", "z"].filter((k) => k !== ax).map((k) => f(p, k)); E.push(!C.room && !vis[other[0]] && !vis[other[1]]); }
+  for (const E of out) { const [p, q] = E, ax = p[0] !== q[0] ? "x" : p[1] !== q[1] ? "y" : "z", other = ["x", "y", "z"].filter((k) => k !== ax).map((k) => f(p, k)); E.push(!room && !vis[other[0]] && !vis[other[1]]); }
+  for (const E of out) for (const k of [0, 1]) E[k] = E[k].map((v, i) => v + o[i]);
   return out;
 }
+// Several boxes (phase 4): C.boxes = [{ p: [X, Y, Z] (its corner nearest the main box's origin), s: [w, d, h] }], in the same space and
+// lined up with the main box (the same vanishing points): furniture in a room, parts beside a product. They measure and snap like it.
+function pcamAll(C) { return [{ p: [0, 0, 0], s: C.box, room: C.room, i: -1 }, ...(C.boxes || []).map((b, i) => ({ p: b.p, s: b.s, room: false, i }))]; }
+function pcamAllEdges(C) { return pcamAll(C).flatMap((b) => pcamBoxEdges(C, b.p, b.s, b.room).map((e) => [...e, b])); } // [p, q, hidden, box]
 function pcamTicks(C) { // true-scale ticks on the picture plane: the front vertical edge; in 1-point also the front bottom edge
   const st = pcamStep(C); if (!st) return [];
   const [W, , H] = C.box, every = Math.max(1, Math.ceil(30 / (st * view.s))), out = [];
@@ -4335,7 +4342,7 @@ function pcamDraw(px) { // under the layers: faint rays, floor (and wall) grid, 
     ctx.stroke();
   }
   ctx.lineWidth = 1.5 * px; ctx.strokeStyle = "rgba(47,111,222,.8)";
-  const E = pcamEdges(C);
+  const E = pcamAllEdges(C);
   ctx.beginPath(); for (const [p, q, hid] of E) if (!hid) seg(P(...p), P(...q)); ctx.stroke();
   ctx.save(); ctx.setLineDash([4 * px, 4 * px]); ctx.lineWidth = px; ctx.strokeStyle = "rgba(47,111,222,.45)"; ctx.beginPath(); for (const [p, q, hid] of E) if (hid) seg(P(...p), P(...q)); ctx.stroke(); ctx.restore();
   ctx.lineWidth = 1.2 * px; ctx.strokeStyle = "rgba(229,72,77,.85)"; ctx.beginPath(); // the measuring edges: true scale
@@ -4356,11 +4363,14 @@ function pcamOverlay(px) { // over the layers: tick numbers, the centre of visio
   if (C.t && cgrid.vp[2]) { ctx.fillStyle = "#e5484d"; ctx.fillText(`tilt ${+C.t.toFixed(1)}° ${C.t > 0 ? "down" : "up"}`, cgrid.vp[2][0] + 9 * px, cgrid.vp[2][1] + 14 * px); }
   else { ctx.fillStyle = "#e5484d"; ctx.fillText("eye " + pcamFmt(C.g0 - C.yh), C.cx + 9 * px, C.yh + 12 * px); }
   hd(pcamPt(C, 0, 0, 0), "");
+  ctx.font = `${10 * px}px -apple-system, system-ui, sans-serif`;
+  for (const [i, b] of (C.boxes || []).entries()) hd(pcamPt(C, ...b.p), `${i + 2} · ${b.s.map(pcamFmt).join(" × ")}`); // the other boxes: drag the corner across the floor
   ctx.restore();
 }
 function pcamHit(x, y) { // its handles (the vanishing points are hit as usual)
   const C = cgrid.cam, r = 9 / view.s, O = pcamPt(C, 0, 0, 0);
   if (Math.hypot(O[0] - x, O[1] - y) < r) return { t: "camO" };
+  for (const [i, b] of (C.boxes || []).entries()) { const q = pcamPt(C, ...b.p); if (Math.hypot(q[0] - x, q[1] - y) < r) return { t: "camBox", i }; }
   if (C.a && Math.hypot(C.cx - x, C.yh - y) < r) return { t: "camCV" };
   return null;
 }
@@ -4386,18 +4396,19 @@ function pcamFmt(v) { // a real length: feet and inches to ⅛″, else the docu
   if (u === "in" || inch < 12) return gridInches(inch);
   const f = Math.floor(inch / 12 + 1e-9), r = inch - 12 * f; return r < 1e-6 ? f + "′" : f + "′ " + gridInches(r);
 }
-function pcamEdgeAt(C, x, y, tol) { // a screen point on one of the box's edges → its point in box space, or null
+function pcamEdgeAt(C, x, y, tol) { const h = pcamEdgeHit(C, x, y, tol); return h && h.P; } // a screen point on a box's edge → its point in box space, or null
+function pcamEdgeHit(C, x, y, tol) { // → { P, ax (the edge's axis), b (its box) } or null
   let best = null;
-  for (const [p, q] of pcamEdges(C)) {
+  for (const [p, q, , b] of pcamAllEdges(C)) {
     const P = pcamPt(C, ...p), Q = pcamPt(C, ...q), dx = Q[0] - P[0], dy = Q[1] - P[1], l2 = dx * dx + dy * dy; if (l2 < 1e-12) continue;
     const t = Math.max(0, Math.min(1, ((x - P[0]) * dx + (y - P[1]) * dy) / l2)), d = Math.hypot(P[0] + dx * t - x, P[1] + dy * t - y);
     if (d >= tol || (best && d >= best.d)) continue;
     const ax = p[0] !== q[0] ? 0 : p[1] !== q[1] ? 1 : 2, lo = Math.min(p[ax], q[ax]), hi = Math.max(p[ax], q[ax]); let R;
     if (ax === 2) R = [p[0], p[1], pcamHeightAt(C, p[0], p[1], P[1] + dy * t)]; // a vertical edge: the height at its depth
     else { const S = pcamOnPlane(C, P[0] + dx * t, P[1] + dy * t, 2, p[2]); if (!S) continue; R = p.slice(); R[ax] = Math.max(lo, Math.min(hi, S[ax])); } // a level edge: where the ray meets its height
-    best = { d, P: R };
+    best = { d, P: R, ax, b };
   }
-  return best && best.P;
+  return best;
 }
 function pcamHeightAt(C, X, Y, y) { // the height seen at screen y on the vertical through box point (X, Y)
   const a = pcamRad(C), t = pcamTilt(C), d = X * Math.sin(a) + Y * Math.cos(a) + C.f, k = (pcamCy(C) - y) / C.f;
@@ -4431,13 +4442,13 @@ function pcamDimSync() { // perspective dimensions sit on their 3D points: they 
 function pcamBoxLines() { // the box's (or room's) visible edges → line strokes on the active layer, one undo step
   const C = cgrid.cam, L = cur(); if (!C) return;
   if (!L || L.kind !== "vector" || maskEdit) { toast("Draw box as lines: pick a vector layer first."); return; }
-  const lb = lineBrush(), all = pcamEdges(C).filter((e) => !e[2]).map(([p, q]) => ({ id: 0, color: ink, width, smooth: false, pts: [...pcamPt(C, ...p), ...pcamPt(C, ...q)], ...(lb ? { brush: lb } : {}) }));
-  geomEdit(`box as lines (${all.length})`, active, [], all, false); timing.op = "box as lines"; draw(); toast(`${all.length} lines on “${L.name || "the layer"}” — in the current colour and width.`);
+  const lb = lineBrush(), all = pcamAllEdges(C).filter((e) => !e[2]).map(([p, q]) => ({ id: 0, color: ink, width, smooth: false, pts: [...pcamPt(C, ...p), ...pcamPt(C, ...q)], ...(lb ? { brush: lb } : {}) }));
+  geomEdit(`box as lines (${all.length})`, active, [], all, false); timing.op = "box as lines"; draw(); toast(`${all.length} lines${C.boxes && C.boxes.length ? ` (${C.boxes.length + 1} boxes)` : ""} on “${L.name || "the layer"}” — in the current colour and width.`);
 }
 function pcamSnap(x, y, r) { // grid points of the measured set-up near (x, y): steps along the box's edges, floor (and wall) grid crossings
   const C = cgrid.cam, st = pcamStep(C); if (!st) return null; const [W, D, H] = C.box, R = (v) => Math.round(v / st) * st;
   let best = null; const tryP = (X, Y, Z, label) => { const q = pcamPt(C, X, Y, Z), d = Math.hypot(q[0] - x, q[1] - y); if (d < r && (!best || d < best.d)) best = { x: q[0], y: q[1], k: "grid", label, d, soft: !/mark|corner/.test(label) }; }; /* soft: a floor / wall grid crossing gives way to a direction lock (it is everywhere behind the box) */
-  const e = pcamEdgeAt(C, x, y, r); if (e) { const ax = [0, 1, 2].find((i) => e[i] > 1e-6 && e[i] < C.box[i] - 1e-6), P = e.slice(); if (ax != null) P[ax] = Math.min(C.box[ax], R(P[ax])); tryP(...P, ax != null ? pcamFmt(P[ax]) + " mark" : "box corner"); }
+  const e = pcamEdgeHit(C, x, y, r); if (e) { const P = e.P.slice(), o = e.b.p[e.ax], L = e.b.s[e.ax], v = Math.max(0, Math.min(L, R(P[e.ax] - o))); P[e.ax] = o + v; tryP(...P, v > 1e-6 && v < L - 1e-6 ? pcamFmt(v) + " mark" : "box corner"); }
   const planes = [];
   if (C.floor) planes.push([2, 0, C.room ? W : Math.ceil(W * 2.5 / st) * st, C.room ? D : Math.ceil(D * 2.5 / st) * st, "floor grid"]);
   if (C.walls && C.room) planes.push([0, 0, D, H, "left wall"], [0, W, D, H, "right wall"], [1, D, W, H, "back wall"], [2, H, W, D, "ceiling"]);
@@ -4449,7 +4460,8 @@ function pcamSnap(x, y, r) { // grid points of the measured set-up near (x, y): 
 }
 function pcamLoad(G) { // a saved camera, checked
   if (!G || typeof G !== "object") return null; const n = (v) => Number.isFinite(+v) ? +v : null;
-  const C = { a: n(G.a), f: n(G.f), cx: n(G.cx), yh: n(G.yh), g0: n(G.g0), x0: n(G.x0), room: !!G.room, box: Array.isArray(G.box) ? G.box.map(n) : [], floor: G.floor !== false, walls: !!G.walls, cone: G.cone !== false, mp: G.mp !== false, wp: ["floor", "top", "h", "wallL", "wallR", "back", "ceil"].includes(G.wp) ? G.wp : "floor", wh: G.wh > 0 ? +G.wh : 0, t: Math.abs(+G.t) < 80 ? +G.t : 0 };
+  const C = { a: n(G.a), f: n(G.f), cx: n(G.cx), yh: n(G.yh), g0: n(G.g0), x0: n(G.x0), room: !!G.room, box: Array.isArray(G.box) ? G.box.map(n) : [], floor: G.floor !== false, walls: !!G.walls, cone: G.cone !== false, mp: G.mp !== false, wp: ["floor", "top", "h", "wallL", "wallR", "back", "ceil"].includes(G.wp) ? G.wp : "floor", wh: G.wh > 0 ? +G.wh : 0, t: Math.abs(+G.t) < 80 ? +G.t : 0,
+    boxes: Array.isArray(G.boxes) ? G.boxes.filter((b) => b && Array.isArray(b.p) && Array.isArray(b.s) && b.p.length === 3 && b.s.length === 3 && b.p.every(Number.isFinite) && b.s.every((v) => Number.isFinite(v) && v > 0)).slice(0, 60).map((b) => ({ p: b.p.map(Number), s: b.s.map(Number) })) : [] };
   if (!C.a) C.t = 0;
   if ([C.a, C.f, C.cx, C.yh, C.g0, C.x0].some((v) => v == null) || C.box.length !== 3 || C.box.some((v) => !(v > 0)) || !(C.f > 0) || C.a < 0 || C.a >= 90) return null;
   return C;
@@ -4611,7 +4623,7 @@ function drawAbGuides(px) {
 }
 function canvasDrag(g, p, e = {}) {
   g.e = e;
-  if (cgrid.cam && (g.h.t === "vp" || g.h.t === "camO" || g.h.t === "camCV")) { pcamDrag(g.h, p); return; }
+  if (cgrid.cam && (g.h.t === "vp" || g.h.t === "camO" || g.h.t === "camCV" || g.h.t === "camBox")) { pcamDrag(g.h, p); return; }
   if (g.h.t === "abh") { // resize: corners move two sides, edges one; Shift on a corner keeps the proportions; sizes in whole units
     const a = artboards[g.h.i], r = g.r0, k = g.h.k, MIN = fromU(1) * 5, rnd = (v) => fromU(Math.max(1, Math.round(toU(v))));
     g.guides = []; const sx = (k.includes("w") || k.includes("e")) && abSnapLine(g, "x", p[0]), sy = (k.includes("n") || k.includes("s")) && abSnapLine(g, "y", p[1]); // the dragged sides onto other artboards' edges and middles
@@ -4793,7 +4805,27 @@ function pcamUI() {
   $("cvCamEye").value = r(C.g0 - C.yh); $("cvCamDist").value = r(C.f);
   const wo = $("cvCamWp"); for (const o of wo.options) o.hidden = ["wallL", "wallR", "back", "ceil"].includes(o.value) ? !C.room : o.value === "top" ? C.room : false;
   wo.value = C.wp || "floor"; $("cvCamWhL").hidden = wo.value !== "h"; $("cvCamWh").value = r(C.wh || 0);
+  pcamBoxesUI(C);
   $("cvCamFloor").checked = C.floor; $("cvCamWalls").checked = C.walls; $("cvCamWalls").parentElement.hidden = !C.room; $("cvCamCone").checked = C.cone; $("cvCamMP").checked = C.mp;
+}
+function pcamBoxesUI(C) { // the other boxes: size and place, one pair of rows each (not rebuilt while one of its fields is being typed in)
+  const el = $("cvCamBoxes"); if (el.contains(document.activeElement)) return; const r = (x) => +numU(toU(x)), B = C.boxes || [];
+  const key = JSON.stringify([B, units.unit]); if (el._key === key) return; el._key = key;
+  const inp = (i, k, j, v, t) => `<input data-i="${i}" data-k="${k}" data-j="${j}" type="number" step="any" ${k === "s" ? 'min="0.0001"' : ""} style="width:46px" value="${r(v)}" title="${t}">`;
+  el.innerHTML = B.map((b, i) => `<div class="cvrow"><b>${i + 2}</b> W ${inp(i, "s", 0, b.s[0], "Width (along the main box's right-hand face; in a room, across)")} D ${inp(i, "s", 1, b.s[1], "Depth")} H ${inp(i, "s", 2, b.s[2], "Height")}<button data-del="${i}" title="Remove this box">✕</button></div>
+    <div class="cvrow muted">at ${inp(i, "p", 0, b.p[0], "From the main box's corner: across (along its right-hand face; in a room, from the left wall)")} ${inp(i, "p", 1, b.p[1], "Back (along its left-hand face; in a room, from the front)")} up ${inp(i, "p", 2, b.p[2], "Up from the floor (e.g. on a table)")}</div>`).join("");
+}
+{ const el = $("cvCamBoxes");
+  el.addEventListener("change", (e) => { const t = e.target, i = +t.dataset.i, k = t.dataset.k, j = +t.dataset.j; if (!k) return; const v = fromU(+t.value);
+    if (!Number.isFinite(v) || (k === "s" && !(v > 0))) { el._key = null; canvasUI(); return; } pcamSet((C) => { if (C.boxes && C.boxes[i]) C.boxes[i][k][j] = v; }); });
+  el.addEventListener("click", (e) => { const d = e.target.dataset && e.target.dataset.del; if (d == null) return; e.target.blur(); pcamSet((C) => { if (C.boxes) C.boxes.splice(+d, 1); }); });
+  el.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); }); }
+function pcamAddBox() { // a new box: in a room, a 3′ × 2′ × 2′6″ (90 × 60 × 75 cm) table in the middle; else half the main box, beside the last one
+  pcamSet((C) => { C.boxes ||= []; const st = pcamStep(C), imp = units.unit === "in" || units.unit === "ft", L = C.boxes[C.boxes.length - 1], R = (v) => st ? Math.round(v / st) * st : v;
+    const s = C.room ? (imp ? [914.4, 609.6, 762] : [900, 600, 750]).map(pcamMM) : C.box.map((v) => v / 2);
+    const p = L ? [L.p[0] + L.s[0] + (st || s[0] / 4), L.p[1], L.p[2]] : C.room ? [R((C.box[0] - s[0]) / 2), R((C.box[1] - s[1]) / 2), 0] : [C.box[0] + (st || s[0] / 4), 0, 0];
+    C.boxes.push({ p, s }); });
+  toast("Box added: drag its square corner across the floor, or type its size and place in the Grid panel.");
 }
 function pcamSet(fn) { if (!cgrid.cam) return; fn(cgrid.cam); pcamApply(); canvasUI(); changed(); draw(); }
 $("cvCam").onchange = (e) => { cgrid.camOff = null; if (e.target.checked) { const p3 = cgrid.type === "p3"; pcamNew(cgrid.type === "p1" ? "room" : "45"); if (p3) { pcamSetTilt(cgrid.cam, 20); pcamApply(); } } else cgrid.cam = null; canvasUI(); changed(); draw(); };
@@ -4807,6 +4839,7 @@ for (const [id, k] of [["cvCamFloor", "floor"], ["cvCamWalls", "walls"], ["cvCam
 $("cvCamWp").onchange = (e) => pcamSet((C) => { C.wp = e.target.value; if (C.wp === "h" && !(C.wh > 0)) C.wh = C.box[2] / 2; });
 $("cvCamWh").onchange = (e) => { const v = fromU(+e.target.value); if (v >= 0) pcamSet((C) => { C.wh = v; }); else canvasUI(); };
 $("cvCamLines").onclick = () => pcamBoxLines();
+$("cvCamAddBox").onclick = () => pcamAddBox();
 $("cvCamReset").onclick = () => pcamSet(() => pcamNew($("cvCamView").value === "custom" ? String(cgrid.cam.a) : $("cvCamView").value));
 for (const id of ["cvCamWh", "cvCamTilt", "cvCamAng", "cvCamW", "cvCamD", "cvCamH", "cvCamEye", "cvCamDist"]) $(id).onkeydown = (e) => e.stopPropagation();
 $("cvGridSnap").onchange = (e) => { cgrid.snap = e.target.checked; changed(); };
