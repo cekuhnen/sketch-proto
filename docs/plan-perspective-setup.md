@@ -1,6 +1,6 @@
 # Plan: measured perspective (rooms, cubes, floor grids, true lengths)
 
-Status: on branch `measured-perspective`: phase 1 done (2026-12-12), phase 2 done (2026-12-12, readout and snapping), phase 3 done (2026-12-12: typed / fixed / re-typed Line lengths in perspective, perspective dimensions that keep their 3D ends and follow the camera, "Draw box as lines"; the Grid button parks the set-up while the grid is off). Not done: typed lengths for the Pen.
+Status: on branch `measured-perspective`: phase 1 done (2026-12-12), phase 2 done (2026-12-12, readout and snapping), phase 3 done (2026-12-12: typed / fixed / re-typed Line lengths in perspective, perspective dimensions that keep their 3D ends and follow the camera, "Draw box as lines"; the Grid button parks the set-up while the grid is off). Not done: typed lengths for the Pen. Phase 4 started (2026-12-12): 3-point done (a tilt on the 2-point camera); several boxes and the 3D underlay link still to do.
 
 ## Why
 
@@ -123,6 +123,8 @@ Saved with the drawing, next to `cgrid`. Older files have no `cam` and stay free
 2. **Readout**: real length on Line / Pen locked to VP or vertical directions, work plane in the Line bar, snap points on box, grid and ticks.
 3. **Typed lengths and perspective dimensions**: typed or fixed length in perspective, a `persp` dimension kind, "Draw box as lines".
 4. **Later**: 3-point (tilted camera: the vertical VP and measured heights), several boxes (e.g. furniture in the room), and syncing with the 3D underlay so an imported model sits in the measured room.
+   - **3-point (done)**: `cam.t`, the tilt in degrees (+ looking down, − up), 2-point views only. The eye stays put and turns about its horizontal axis: the horizon stays at `yh`, the centre of vision moves to `cy = yh + f·tan t`, VP1 / VP2 move out by `1 / cos t` (so solving from them gives `f = cos t·√(dA·dB)`), and verticals meet in `VP3 = (cx, cy + f / tan t)`. Dragging VP3 sets the tilt (`sin 2t = 2f / (VP3 − horizon)`). Changing the tilt keeps the front corner in place. Measuring: a line towards VP3 is a vertical; heights, rays and ticks use the general camera, so they stay exact. MP / DP are hidden when tilted (the ground line isn't true scale). The grid menu's 3-point turns a measured set-up's tilt on (20°), 2-point turns it off.
+   - Snapping: the measured floor / wall grid crossings now give way to a direction lock (unless they lie on the lock line), so a vertical drawn up from the floor isn't caught by the grid behind it.
 
 Phase 1 is useful on its own: an accurately sized room or cube to sketch over.
 
