@@ -4216,6 +4216,10 @@ function pcamCam(C, X, Y, Z) { // a box point → the camera's frame [across, up
   const a = pcamRad(C), t = pcamTilt(C), d = X * Math.sin(a) + Y * Math.cos(a) + C.f, h = Z - (C.g0 - C.yh);
   return [C.x0 + X * Math.cos(a) - Y * Math.sin(a) - C.cx, Math.sin(t) * d + Math.cos(t) * h, Math.cos(t) * d - Math.sin(t) * h];
 }
+function pcamFromCam(C, x, y, z) { // the camera's frame → a box point (pcamCam undone)
+  const a = pcamRad(C), t = pcamTilt(C), d = Math.sin(t) * y + Math.cos(t) * z - C.f, h = Math.cos(t) * y - Math.sin(t) * z, u = x + C.cx - C.x0;
+  return [u * Math.cos(a) + d * Math.sin(a), -u * Math.sin(a) + d * Math.cos(a), h + C.g0 - C.yh];
+}
 function pcamPt(C, X, Y, Z) {
   const [x, y, z] = pcamCam(C, X, Y, Z), s = C.f / Math.max(z, 1e-6);
   return [C.cx + x * s, pcamCy(C) - y * s];

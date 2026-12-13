@@ -177,6 +177,7 @@ function m3SceneCam() {
   if (t === "p3") { P = m3Ortho3(V[0], V[1], V[2]); if (!P) return { err: "These three vanishing points don't make a camera." }; F = Math.sqrt(Math.max(0, -d2(sub(V[0], P), sub(V[1], P)))); }
   else if (t === "p2") { const h = sub(V[1], V[0]), hl = Math.hypot(h[0], h[1]); if (hl < 1e-9) return { err: need }; const u = [h[0] / hl, h[1] / hl], q = cgrid.pp || [(V[0][0] + V[1][0]) / 2, (V[0][1] + V[1][1]) / 2], k = d2(sub(q, V[0]), u); P = [V[0][0] + u[0] * k, V[0][1] + u[1] * k]; F = Math.sqrt(Math.max(0, -d2(sub(V[0], P), sub(V[1], P)))); }
   else { P = V[0].slice(); F = cgrid.f || 0; }
+  if (cgrid.cam && t === cgrid.type) { P = [cgrid.cam.cx, pcamCy(cgrid.cam)]; F = cgrid.cam.f; } // a measured set-up: its own centre of vision and viewing distance
   if (!(F > 1e-9)) return { err: "These vanishing points don't make a camera: VP1 and VP2 must lie on either side of where it looks (the middle of the model's picture). Move one of them further out." };
   const dir = (p) => { const v = [p[0] - P[0], -(p[1] - P[1]), -F], l = Math.hypot(...v); return v.map((x) => x / l); };
   const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], nz = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
@@ -186,6 +187,33 @@ function m3SceneCam() {
   up = nz(up.map((x, i) => x - d3(up, a1) * a1[i])); const a2 = cr(a1, up); // the model's x → VP1, y up, z → VP2 (a proper rotation)
   return { P, F, a1, up, a2, dir, d3 };
 }
+// ── a measured set-up (Grid → "to scale"): a model locked to the grid stands in its room at real size. A GLB is read in metres
+// (as glTF says), shapes are built in metres. scene.at: where the model's centre is in the set-up's box space, in metres;
+// scene.ck: the camera it was placed with. When the camera changes (eye height, distance, angle, a vanishing point dragged)
+// the model stays where it was in the room; when the model is moved (dragged, Scale, nudged, undo) its place is read again.
+const m3CPM = () => pcamMM(1000); // canvas units per metre (with the drawing scale)
+function m3CamKey(C) { return JSON.stringify([C.x0, C.cx, C.g0, C.yh, C.f, C.a, C.t || 0, units.scale]); }
+function m3AtOf(im) { // the model's centre in box space (metres), from where its picture is
+  const C = cgrid.cam, SV = C && m3SceneView(im); if (!SV) return null; const k = m3CPM(), X = SV.X;
+  return pcamFromCam(C, X[0] * k, X[1] * k, -X[2] * k).map((v) => v / k);
+}
+function m3PlaceAt(im, at, m = im.model) { // the picture moved so the model's centre is at `at` (metres, box space) → its new scene, or null (behind the eye)
+  const C = cgrid.cam, k = m3CPM(), P = at.map((v) => v * k), [x, y, z] = pcamCam(C, ...P); if (!(z > 1e-6)) return null;
+  const s = Math.hypot(im.m[0], im.m[1]) || 1, sc = m.scene, ax = sc.ax ?? im.w / 2, ay = sc.ay ?? im.h / 2, q = pcamPt(C, ...P);
+  im.m = [s, 0, 0, s, q[0] - s * ax, q[1] - s * ay]; return { ...sc, k: Math.hypot(x, y, z) / k * s, at: at.slice(), ck: m3CamKey(C) };
+}
+function m3Measured(im) { // before each render: the camera changed → back to its place in the room; else its place read from the picture
+  const C = cgrid.cam, sc = im.model.scene; if (!C || !sc) return; const ck = m3CamKey(C);
+  if (sc.at && sc.ck !== ck) { const n = m3PlaceAt(im, sc.at); if (n) { im.model = { ...im.model, scene: n }; return; } }
+  const at = m3AtOf(im); if (!at) return;
+  if (sc.ck !== ck || !sc.at || at.some((v, i) => Math.abs(v - sc.at[i]) > 1e-9)) im.model = { ...im.model, scene: { ...im.model.scene, at, ck } };
+}
+function m3FloorAt(im, E, m = im.model) { // where a model just locked stands: on the floor under where its picture is, or in the middle of the room / box
+  const C = cgrid.cam, k = m3CPM(), hc = -E.floor, M = im.m, c = [M[0] * im.w / 2 + M[2] * im.h / 2 + M[4], M[1] * im.w / 2 + M[3] * im.h / 2 + M[5]];
+  const [W, D] = C.box, P = pcamOnPlane(C, c[0], c[1], 2, hc * k), far = 3 * Math.max(...C.box);
+  return P && P[0] > -far && P[0] < W + far && P[1] > -far && P[1] < D + far ? [P[0] / k, P[1] / k, hc] : [W / 2 / k, D / 2 / k, hc];
+}
+function m3Step(E) { const C = cgrid.cam, st = C && pcamStep(C); return st > 0 ? st / m3CPM() : E.radius * M3_STEP; } // the gizmo's and arrow keys' step: the floor grid's in a measured set-up
 function m3SceneView(im) { // where a locked model's camera is (model frame) and the window its picture cuts from the scene camera's view
   const sc = im.model.scene; if (!sc) return null; let S = m3SceneCam(); if (S.err) return null;
   if (sc.flip) S = { ...S, a1: S.a1.map((v) => -v), a2: S.a2.map((v) => -v) }; // a vanishing point is a direction up to front / back: this model faces the other way (turned 180°)
@@ -628,6 +656,7 @@ function m3SceneSync() {
       if (live && live.kind === "cam3d" && live.im === im) continue; // (the Camera drag renders it itself)
       if (!M3.lib || !M3.cache.get(m.mid)) { if (!im._scLoad) { im._scLoad = true; m3Lib().then(() => m3Entry(m)).then(() => { im._scLoad = false; draw(); }).catch(() => { im._scLoad = false; }); } continue; }
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneNorm(im); // (a turned picture from before: the model turns instead)
+      if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3Measured(im); // (a measured set-up: it keeps its place in the room)
       if (!m3SceneView(im)) continue; // (no usable perspective grid now: it keeps its last picture)
       if (!(live && (live.kind === "imgxf" || live.kind === "pxedit"))) m3SceneFit(im); // (not while the picture itself is being dragged: after)
       const sc = im.model.scene, key = gk + JSON.stringify([im.m, im.w, im.h, m.spin || 0, sc.k, sc.ax, sc.ay, sc.flip, m.style, m.light, m.cut, m.cap, m.sun, m.mat, m.values, m.cons]) + (half ? "h" : "");
@@ -657,7 +686,8 @@ function m3Lock(T) {
     const xc = [S.d3(X, B.r), S.d3(X, u), -S.d3(X, f)], q = S.a1.map((v, i) => Math.cos(sp) * v - Math.sin(sp) * S.a2[i]); flip = S.d3(xc, q) < 0;
   }
   try { canvasUI(); } catch {}
-  m3Change(own ? "lock to grid" : "match the grid", (m) => { m.scene = flip ? { k, flip: true } : { k }; return m; }, T).then(() => toast(own ? "Locked to the grid: drag the X, Y and Z handles to slide it along the grid (arrow keys and PgUp / PgDn nudge it), or drag it to move it across the view (Shift: along the ground, Alt: closer / further). Drag a vanishing point to change the view of every locked model." : "The model now matches your grid: its edges run to the vanishing points. Drag it to place it in the scene (Shift: along the ground, Alt: closer / further)."));
+  const meas = !!cgrid.cam;
+  m3Change(own ? "lock to grid" : "match the grid", (m) => { m.scene = flip ? { k, flip: true } : { k }; if (meas) { const E = M3.cache.get(m.mid), n = E && m3PlaceAt(im, m3FloorAt(im, E, m), m); if (n) m.scene = n; } return m; }, T).then(() => toast(meas ? "In the measured set-up at real size (a GLB file is read in metres), standing on the floor: drag the X and Y handles to slide it in grid steps, Z to lift it (arrow keys and PgUp / PgDn nudge it); Shift-drag: along the floor. When you change the set-up's camera it stays where it is in the room." : own ? "Locked to the grid: drag the X, Y and Z handles to slide it along the grid (arrow keys and PgUp / PgDn nudge it), or drag it to move it across the view (Shift: along the ground, Alt: closer / further). Drag a vanishing point to change the view of every locked model." : "The model now matches your grid: its edges run to the vanishing points. Drag it to place it in the scene (Shift: along the ground, Alt: closer / further)."));
 }
 function m3Unlock(T) { // back to its own camera, seen from where the scene camera saw it
   const SV = m3SceneView(T.im);
@@ -1017,7 +1047,7 @@ function camMove(g, e) {
     const im = g.im; if (g.w0 == null) { g.w0 = im.w; g.h0 = im.h; g.sc0 = im.model.scene; } im.w = g.w0; im.h = g.h0; im.model = { ...im.model, scene: g.sc0 }; // (each step from where the drag began)
     const m0 = g.m0, s0 = Math.hypot(m0[0], m0[1]) || 1, ax = g.sc0.ax ?? im.w / 2, ay = g.sc0.ay ?? im.h / 2, c0 = [m0[4] + s0 * ax, m0[5] + s0 * ay], p = [c0[0] + dx / view.s, c0[1] + dy / view.s]; let s1 = s0, c1 = c0;
     if (g.mode === "smove") c1 = p;
-    else if (g.mode === "axis") { const E = M3.cache.get(im.model.mid), [wx, wy] = toWorld(g.cx, g.cy), S = m3SceneCam(); if (!E || S.err) return; let t = m3AxisT(S, g.X0, g.axv, g.u, (wx - g.pw0[0]) * g.u[0] + (wy - g.pw0[1]) * g.u[1], E.radius); if (!(g.ctrl || e && (e.ctrlKey || e.metaKey))) { const st = E.radius * M3_STEP; t = Math.round(t / st) * st; } const Y = m3Place(im, S, g.X0.map((v, i) => v + g.axv[i] * t), g.sc0, true); if (!Y) return; s1 = Y.s; c1 = Y.c; } /* (snaps in steps of a quarter of the model's size; Ctrl/⌘: free) */
+    else if (g.mode === "axis") { const E = M3.cache.get(im.model.mid), [wx, wy] = toWorld(g.cx, g.cy), S = m3SceneCam(); if (!E || S.err) return; let t = m3AxisT(S, g.X0, g.axv, g.u, (wx - g.pw0[0]) * g.u[0] + (wy - g.pw0[1]) * g.u[1], E.radius); if (!(g.ctrl || e && (e.ctrlKey || e.metaKey))) { const st = m3Step(E); t = Math.round(t / st) * st; } const Y = m3Place(im, S, g.X0.map((v, i) => v + g.axv[i] * t), g.sc0, true); if (!Y) return; s1 = Y.s; c1 = Y.c; } /* (snaps in steps of a quarter of the model's size; Ctrl/⌘: free) */
     else if (g.mode === "sdolly") s1 = s0 / Math.exp(dy * 0.006);
     else { const S = m3SceneCam(); if (!S.err) { const kk = im.model.scene.k, h0 = S.d3(S.dir(c0), S.up) * kk / s0, d = S.dir(p), den = S.d3(d, S.up); if (Math.abs(den) > 1e-6 && h0 / den > 0) { s1 = kk / (h0 / den); c1 = p; } } } // along the ground: the same height, so nearer the horizon is further away
     im.m = [s1, 0, 0, s1, c1[0] - s1 * ax, c1[1] - s1 * ay]; m3SceneFit(im);
@@ -1102,7 +1132,7 @@ function m3Nudge(e) { // arrow keys: nudge a model locked to the grid (Camera to
   if (tool !== "camera" || live || maskEdit || e.metaKey || e.ctrlKey || e.altKey) return false;
   const key = e.key; if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(key)) return false;
   const T = m3Target(); if (!T || !T.im.model.scene || T.im.model.lock) return false; const G = m3Gizmo(T); if (!G) return false;
-  const E = M3.cache.get(T.im.model.mid), st = E.radius * M3_STEP * (e.shiftKey ? 4 : 1);
+  const E = M3.cache.get(T.im.model.mid), st = m3Step(E) * (e.shiftKey ? 4 : 1);
   const gx = G.h[0], gz = G.h[2], horiz = Math.abs(gx.u[0]) >= Math.abs(gz.u[0]) ? [gx, gz] : [gz, gx]; // across: the ground direction that runs more sideways on screen
   let o, t;
   if (key === "ArrowLeft" || key === "ArrowRight") { o = horiz[0]; t = (key === "ArrowRight" ? 1 : -1) * (o.u[0] >= 0 ? 1 : -1) * st; }
@@ -1131,7 +1161,9 @@ function camUI() {
   sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
   if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; $("camVal").value = m.values || ""; $("camCons").checked = !!m.cons; }
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
-  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
+  const E = M3.cache.get(m.mid), at = m.scene && cgrid.cam && m.scene.at, k = m3CPM(), mf = (v) => pcamFmt(v * k);
+  const where = at && E ? `in the set-up: ${mf(at[0])} across, ${mf(at[1])} back, ${Math.abs(at[2] + E.floor) < 1e-4 ? "on the floor" : mf(at[2] + E.floor) + " up"}${E.bb ? ` · ${mf(E.bb.max.x - E.bb.min.x)} × ${mf(E.bb.max.z - E.bb.min.z)} × ${mf(E.bb.max.y - E.bb.min.y)} high` : ""} · ` : "";
+  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + where + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
 }
 $("camPersp").onclick = () => m3Change("perspective", (m) => { m.cam.proj = "persp"; return m; });
 $("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); camUI(); return; } if (e.target.checked) m3Lock(T); else m3Unlock(T); };
