@@ -222,6 +222,7 @@ body.uiLefty .status { left: 280px; }
 .selColBtn.open { box-shadow: inset 0 0 0 1px rgba(0,0,0,.18), 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
 #uiPopSelStroke .sws, #uiPopSelFill .sws { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 8px 8px; max-width: 260px; }
 #uiPopSelStroke .sw, #uiPopSelFill .sw { width: 30px; height: 30px; }
+.sw.selDrop { display: grid; place-items: center; background: var(--panel); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); } .sw.selDrop .uisvg { width: 16px; height: 16px; } .sw.selDrop.on { background: var(--accent); color: #fff; }
 #sel .selNumRow { display: flex; align-items: center; gap: 6px; }
 #sel .selNumRow[hidden] { display: none; }
 #sel .selNumRow > span:first-child, #sel .selNumRow { white-space: nowrap; }

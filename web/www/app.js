@@ -2637,6 +2637,7 @@ const cvDown = (e) => {
     panning = panFrom(spaceDown && e.shiftKey && pointers.size < 2 ? spinAng(e) : null); return;
   }
   if (e.button !== 0 || !cur()) return;
+  if (selDrop) { if (selCount()[0] || selCount()[1]) { pickDown(e, 0, 0, tool, selDrop); return; } selDropSet(null); } /* the selection's eyedropper (colour rows): this press samples the colour */
   let [wx, wy] = toWorld(e.clientX, e.clientY); const pick = 8 / view.s, rawDown = [wx, wy];
   drawPid = e.pointerId;
   const ch = canvasHit(wx, wy);
@@ -3730,6 +3731,7 @@ addEventListener("keydown", (e) => {
   if (shapeToolKey(e)) { e.preventDefault(); return; }
   if (copyKey(e)) { e.preventDefault(); return; }
   if (e.key === "Escape" && styleDrop) { styleDropSet(false); return; }
+  if (e.key === "Escape" && selDrop) { selDropSet(null); return; }
   if (e.key === "Escape" && lenTo && !live) { lenTo = null; draw(); return; }
   if (e.key === "Escape" && placeIn) { placeInArm(false); return; } /* (Place inside: only the mode ends) */
   if (e.key === "Escape" && pxSel && tool === "select" && !live) { pxSel = null; placeGrpUI(); draw(); }
@@ -5141,11 +5143,34 @@ function sampleColor(cx, cy) {
   return "#" + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, "0")).join("");
 }
 const pickSlotFill = (from, shift) => (from === "fill" || from === "bucket") !== !!shift;
-function pickDown(e, wx, wy, from = pickFrom) {
-  live = { kind: "pick", from, shift: e.shiftKey, at: [e.clientX, e.clientY], c: sampleColor(e.clientX, e.clientY) };
+// With strokes or fills selected, the picked colour goes to them instead (one undo step): the Eyedropper tool (I) from Select
+// recolours everything selected (Shift: only the fills, Alt: only the strokes); the eyedropper in the selection panel's
+// stroke / fill colour row recolours those. The tool's ink and fill colours stay as they were.
+let selDrop = null; // "ss" | "sf": the selection panel's eyedropper is armed for the selected strokes / fills
+function selDropSet(k) { selDrop = k || null; for (const b of document.querySelectorAll(".selDrop")) { const on = b.dataset.slot === selDrop; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); } cv.style.cursor = selDrop ? "crosshair" : ""; }
+const pickSelOK = () => { try { return !maskEdit && (sel.strokes.size || sel.fills.size) && cur() && cur().kind === "vector"; } catch { return false; } };
+function pickSelKinds(g) { return g.sel === "ss" ? ["s"] : g.sel === "sf" ? ["f"] : g.shift ? ["f"] : g.alt ? ["s"] : ["s", "f"]; }
+function selRecolor(ks, c) { // the selected strokes ("s") and / or fills ("f") take colour c: one undo step; → how many changed
+  const cmds = [];
+  for (const k of ks) for (const g of selGroups()) { const L = layerOf(g.layer); if (!L || L.kind !== "vector") continue;
+    const items = snapshot(k, g).map((it) => ({ ...it, to: { ...it.from, color: c } })).filter((it) => it.from.color !== c); if (items.length) cmds.push({ t: "props", layer: g.layer, items }); }
+  if (!cmds.length) return 0;
+  const cmd = cmds.length === 1 ? cmds[0] : { t: "multi", layer: active, cmds }; apply(cmd, +1); push(cmd); W.fc_use_layer(active);
+  return cmds.reduce((n, q) => n + q.items.length, 0);
+}
+function pickDown(e, wx, wy, from = pickFrom, selSlot = null) {
+  live = { kind: "pick", from, shift: e.shiftKey, alt: e.altKey, at: [e.clientX, e.clientY], c: sampleColor(e.clientX, e.clientY) };
+  if (selSlot) live.sel = selSlot; else if (tool === "pick" && pickSelOK()) live.sel = "all";
   draw();
 }
 function pickEnd(g) {
+  if (g.sel) { // → the selection
+    const ks = pickSelKinds(g), n = selRecolor(ks, g.c), what = ks.length > 1 ? "selection" : ks[0] === "s" ? "selected strokes" : "selected fills";
+    pickedColor(g.c); addRecent(g.c); selDropSet(null);
+    timing.op = n ? `picked ${g.c} for the ${what}` : `the ${what} already have ${g.c}`; status();
+    if (tool === "pick") setTool(g.from); else syncSwatches();
+    selPanel(); draw(); return;
+  }
   const fillS = pickSlotFill(g.from, g.shift);
   if (fillS) fillCol = g.c; else ink = g.c;
   pickedColor(g.c); addRecent(g.c);
@@ -5161,7 +5186,7 @@ function pickedColor(c) { // the last picked colour gets its own swatch at the e
 }
 function drawPick() { // in screen pixels: a ring split into the new colour (top) and the current one (bottom)
   const g = live, r = window.devicePixelRatio || 1, x = g.at[0] * r, y = g.at[1] * r, R = 34 * r, w = 12 * r;
-  const curC = pickSlotFill(g.from, g.shift) ? fillCol : ink;
+  const curC = g.sel ? selColorOf(pickSelKinds(g)[0] === "f" ? "sf" : "ss") : pickSlotFill(g.from, g.shift) ? fillCol : ink;
   screenXf(ctx); ctx.lineWidth = w;
   ctx.beginPath(); ctx.arc(x, y, R, Math.PI, 2 * Math.PI); ctx.strokeStyle = g.c; ctx.stroke();
   ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI); ctx.strokeStyle = curC; ctx.stroke();
@@ -5900,7 +5925,7 @@ function setTool(t) {
   if (t in vsize) { $("vsize").value = vsize[t]; $("vsizeOut").textContent = vsize[t]; }
   hoverPlan = null;
   $("bOpLbl").textContent = t === "smudge" || t === "blur" || t === "dodge" || t === "clone" ? (t === "dodge" ? "exposure" : t === "clone" ? "opacity" : "strength") : "opacity";
-  if (!["select", "warp", "offset", "fillet", "chamfer", "mirror", "array", "scale", "rotate", "move", "stretch", "join", "fair", "gradient", "align", "tween", "boolean", "points", "ruler", "protractor"].includes(t) && (selCount()[0] || selCount()[1])) { clearSel(); draw(); } // the lattice, offset and fillet ("round all") work on the selection
+  if (!["select", "warp", "offset", "fillet", "chamfer", "mirror", "array", "scale", "rotate", "move", "stretch", "join", "fair", "gradient", "align", "tween", "boolean", "points", "ruler", "protractor", "pick"].includes(t) && (selCount()[0] || selCount()[1])) { clearSel(); draw(); } // the lattice, offset and fillet ("round all") work on the selection
   warpGrpUI(t);
   $("blendGrp").hidden = t !== "blend";
   $("tweenGrp").hidden = t !== "tween"; $("alignGrp").hidden = t !== "align" && !selAlignOK(t); $("boolGrp").hidden = t !== "boolean"; if (t === "align" || t === "tween" || t === "boolean") { try { pickInfo(); } catch {} } /* (no const here: setTool runs at start-up) */
@@ -6765,6 +6790,11 @@ swatchRow($("selFillSw"), (c) => restyle("f", { color: c }));
 for (const [row, slot] of [["selStrokeSw", "ss"], ["selFillSw", "sf"]]) { // any colour: the wheel, for the selection
   const b = document.createElement("button"); b.className = "sw selWheel"; b.title = "Colour wheel: any colour for the selected " + (slot === "ss" ? "strokes" : "fills"); b.append(document.createElement("i"));
   b.onclick = (e) => { e.stopPropagation(); wheelOpen(slot, $(slot === "ss" ? "selStrokeCol" : "selFillCol")); }; $(row).appendChild(b); // (anchored to the panel's colour button: the swatch popover closes)
+  const d = document.createElement("button"); d.className = "sw selDrop"; d.dataset.slot = slot; d.setAttribute("aria-pressed", "false"); d.setAttribute("aria-label", "Eyedropper");
+  d.title = "Eyedropper: then tap the drawing — the selected " + (slot === "ss" ? "strokes" : "fills") + " take the colour you see there (drag to look around). One undo step. Esc: cancel.";
+  d.innerHTML = '<svg class="uisvg" viewBox="0 0 24 24"><path d="M14.5 4.5l5 5"/><path d="M17 2.5a2.1 2.1 0 0 1 3 3l-2 2-3-3z"/><path d="M15 7.5L6 16.5l-1 3 3-1 9-9"/></svg>';
+  d.onclick = (e) => { e.stopPropagation(); const on = selDrop !== slot; selDropSet(on ? slot : null); if (on) { if (styleDrop) styleDropSet(false); toast(`Eyedropper: tap the drawing — the selected ${slot === "ss" ? "strokes" : "fills"} take that colour.`); } };
+  $(row).appendChild(d);
 }
 $("selWidth").oninput = (e) => {
   const w = +e.target.value;
