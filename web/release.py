@@ -21,7 +21,7 @@ import hashlib, os, shutil, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC, DST = os.path.join(HERE, "www"), os.path.join(HERE, "dist")
 SKIP = {"ui-proposal.html"}
-VERSIONED = ["app.js", "ui.js", "ui.css", "model3d.js", "fillcore.wasm"]
+VERSIONED = ["app.js", "drive.js", "ui.js", "ui.css", "model3d.js", "fillcore.wasm"]
 
 
 def ver(name):
@@ -68,6 +68,7 @@ def build_single():
     t = swap(t, '<link rel="stylesheet" href="ui.css">', "<style>\n" + rd("ui.css").decode("utf-8") + "\n</style>", "index.html (single)")
     boot = "<script>window.__FC_FILES = " + json.dumps(files) + ";\n" + SINGLE_BOOT + "</script>\n"
     t = swap(t, '<script src="app.js"></script>', boot + "<script>\n" + js("app.js") + "\n</script>", "index.html (single)")
+    t = swap(t, '<script src="drive.js"></script>', "<script>\n" + js("drive.js") + "\n</script>", "index.html (single)")
     t = swap(t, '<script src="model3d.js"></script>', "<script>\n" + js("model3d.js") + "\n</script>", "index.html (single)")
     t = swap(t, '<script src="ui.js"></script>', "<script>\n" + js("ui.js") + "\n</script>", "index.html (single)")
     return t
@@ -82,7 +83,7 @@ def main():
     p = os.path.join(DST, "index.html")
     t = open(p, encoding="utf-8").read()
     t = swap(t, '<link rel="stylesheet" href="ui.css">', f'<link rel="stylesheet" href="ui.css?v={v["ui.css"]}">', "index.html")
-    for n in ["app.js", "model3d.js", "ui.js"]:
+    for n in ["app.js", "drive.js", "model3d.js", "ui.js"]:
         t = swap(t, f'<script src="{n}"></script>', f'<script src="{n}?v={v[n]}"></script>', "index.html")
     open(p, "w", encoding="utf-8").write(t)
 

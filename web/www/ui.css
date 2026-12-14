@@ -485,6 +485,14 @@ body.uiLefty .status { left: 280px; }
 #libScreen .libSub { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #libScreen .libTag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
 #libScreen .libTag.on { border-color: var(--draw); color: var(--draw); }
+#libScreen .libTag.drv { border-color: #1a73e8; color: #1a73e8; }
+#libScreen .libTag.drv.behind { border-color: #c77700; color: #c77700; }
+#libScreen .libDrive { max-width: 1200px; margin: 0 auto 24px; padding: 12px 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--panel) 70%, transparent); }
+#libScreen .libDrive .drvBar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+#libScreen .libDrive h3 { margin: 0; font-size: 15px; }
+#libScreen .libDrive .drvActs { display: flex; gap: 6px; align-items: center; }
+#libScreen .libDrive .libNote { margin: 4px 0; }
+#libScreen [data-a="drvToggle"].on { border-color: #1a73e8; color: #1a73e8; }
 #libScreen .libMore { position: absolute; right: 6px; bottom: 8px; padding: 2px 8px; min-height: 30px; border: none; background: transparent; font-size: 18px; }
 #libScreen .libMenu { position: absolute; right: 6px; bottom: 44px; z-index: 2; display: flex; flex-direction: column; min-width: 160px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 4px; }
 #libScreen .libMenu button { border: none; text-align: left; background: transparent; border-radius: 8px; }

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sketch Proto · Google sign-in</title>
+<style>body { font: 15px/1.45 -apple-system, system-ui, sans-serif; color: #1d1d1f; background: #fbfaf7; display: flex; min-height: 90vh; align-items: center; justify-content: center; margin: 0; padding: 16px; text-align: center; }</style>
+</head>
+<body>
+<p id="msg">Signing in…</p>
+<script>
+// Google sends the browser back here after sign-in, with the token in the address (#access_token=…). It goes to
+// localStorage for the app (drive.js), the address is wiped, and then: back to the app (it came here by leaving the
+// page), or this popup window closes (the app is waiting for the token in its own window).
+(() => {
+  const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search), msg = document.getElementById("msg");
+  history.replaceState(null, "", location.pathname);
+  const set = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch {} };
+  const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const want = get("fillcore.drive.state"), ret = get("fillcore.drive.return");
+  set("fillcore.drive.state", null);
+  const err = h.get("error") || q.get("error");
+  if (err) set("fillcore.drive.error", err === "access_denied" ? "access was not allowed" : err);
+  else if (!h.get("access_token") || !want || h.get("state") !== want) set("fillcore.drive.error", "the sign-in could not be checked; try again");
+  else set("fillcore.drive.token", JSON.stringify({ t: h.get("access_token"), exp: Date.now() + (+h.get("expires_in") || 3600) * 1000 }));
+  if (ret) { set("fillcore.drive.return", null); location.replace(ret); return; }
+  msg.textContent = err ? "Not signed in. You can close this window." : "Signed in. You can close this window.";
+  setTimeout(() => window.close(), 300);
+})();
+</script>
+</body>
+</html>

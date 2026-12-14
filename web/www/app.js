@@ -11,10 +11,12 @@ function fcDialog(msg, o = {}) {
     const row = document.createElement("div"); row.className = "fcDlgBtns"; card.append(row);
     const no = document.createElement("button"); no.textContent = o.cancel || "Cancel";
     const yes = document.createElement("button"); yes.textContent = o.ok || "OK"; yes.className = o.danger ? "danger" : "primary";
-    row.append(no, yes); document.body.append(bg);
+    const alt = o.alt ? document.createElement("button") : null; if (alt) { alt.textContent = o.alt; alt.style.marginRight = "auto"; } /* a third choice (→ "alt") */
+    row.append(...[alt, no, yes].filter(Boolean)); document.body.append(bg);
     const end = (v) => { bg.remove(); removeEventListener("keydown", key, true); done(v); };
     const key = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); end(inp ? null : false); } else if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); end(inp ? inp.value : true); } else e.stopPropagation(); };
     addEventListener("keydown", key, true);
+    if (alt) alt.onclick = () => end("alt");
     no.onclick = () => end(inp ? null : false); yes.onclick = () => end(inp ? inp.value : true);
     bg.addEventListener("pointerdown", (e) => { if (e.target === bg) end(inp ? null : false); });
     setTimeout(() => { if (inp) { inp.focus(); inp.select(); } else yes.focus(); });
@@ -19392,6 +19394,7 @@ function newDocument() { fileHandle = null; docName = "untitled"; setDirty(false
 
 const PICK_TYPES = [{ description: "Sketch Proto drawing", accept: { "application/json": [".fillsketch", ".json"] } }];
 async function save(as = false) {
+  if (!as && typeof drvSaveIfLinked === "function" && drvSaveIfLinked()) return; /* on Google Drive: saved there again (drive.js) */
   const json = JSON.stringify(serialize());
   if (window.showSaveFilePicker) {
     try {
@@ -20382,7 +20385,8 @@ async function libSnapshot() { // the open drawing into the library (a new entry
   let handleSame = !handle === !(prev && prev.handle); if (handleSame && handle && prev.handle !== handle) { try { handleSame = await prev.handle.isSameEntry(handle); } catch { handleSame = false; } }
   if (same && prev.name === docName && prev.thumb && handleSame) { libCurSet(id); LIB.changed = false; return prev; }
   const now = Date.now(), thumb = same && prev.thumb ? prev.thumb : await thumbBlob();
-  const meta = { id, created: prev ? prev.created : now, name: docName, modified: same ? prev.modified : now, size: text.length, thumb, deleted: null, handle };
+  const meta = { id, created: prev ? prev.created : now, name: docName, modified: same ? prev.modified : now, size: text.length, thumb, deleted: null, handle, drive: prev && prev.drive ? (LIB.edits && !same ? { ...prev.drive, dirty: true } : prev.drive) : null }; /* drive: the Google Drive file it's saved to (drive.js); dirty: edited since (not just written again: a reload re-encodes paint tiles) */
+  LIB.edits = false;
   try { await libPut(meta, same ? null : new Blob([text], { type: "application/json" })); }
   catch (e) { if (meta.handle) { meta.handle = null; await libPut(meta, same ? null : new Blob([text], { type: "application/json" })); } else throw e; } // (a browser that can't store file handles)
   libCurSet(id); LIB.changed = false; return meta;
@@ -20391,12 +20395,13 @@ function libFlush(force = false) { // queue a snapshot (one at a time); force: e
   LIB.busy = LIB.busy.then(() => (force || LIB.changed || !libCur()) ? libSnapshot() : null).catch((e) => { console.warn("drawings library:", e); return null; });
   return LIB.busy;
 }
-function libTouched() { LIB.changed = true; if (!LIB.timer) LIB.timer = setTimeout(() => { LIB.timer = 0; if (pointers.size) { libTouched(); return; } libFlush(); }, 45000); }
+function libTouched() { LIB.changed = true; LIB.edits = true; /* (edits: drawn since the last snapshot; changed: also a forced one) */ if (!LIB.timer) LIB.timer = setTimeout(() => { LIB.timer = 0; if (pointers.size) { libTouched(); return; } libFlush(); }, 45000); }
 addEventListener("pagehide", () => { if (LIB.changed) libFlush(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && LIB.changed) libFlush(); });
 async function libNextName() { const ds = await libDocs(); let n = 0; for (const d of ds) { const m = /^Drawing (\d+)$/.exec(d.name || ""); if (m) n = Math.max(n, +m[1]); } return `Drawing ${n + 1}`; }
 function libLoaded(id, name, handle) { // after another drawing was loaded into the app
-  fileHandle = handle || null; docName = name; libCurSet(id); LIB.changed = false; setDirty(false); clearTimeout(autosaveT); autosave();
+  fileHandle = handle || null; docName = name; libCurSet(id); LIB.changed = false; LIB.edits = false; setDirty(false); clearTimeout(autosaveT); autosave();
+  if (typeof drvNoteCurrent === "function") drvNoteCurrent(id); /* is it on Google Drive? (drive.js) */
 }
 async function libOpenDoc(id, flush = true) {
   if (flush && id === libCur()) { libHide(); return; }
@@ -20414,7 +20419,7 @@ async function libNew() {
 async function libDuplicate(id) {
   if (id === libCur()) await libFlush(true);
   const m = await libDoc(id), b = await libData(id); if (!m || !b) return;
-  const now = Date.now(); await libPut({ ...m, id: libNewId(), name: m.name + " copy", created: now, modified: now, handle: null, deleted: null }, b); libRender();
+  const now = Date.now(); await libPut({ ...m, id: libNewId(), name: m.name + " copy", created: now, modified: now, handle: null, drive: null, deleted: null }, b); libRender();
 }
 async function libRename(id) {
   const m = await libDoc(id); if (!m) return; const nm = await fcPrompt("Name of the drawing", m.name, { ok: "Rename" }); if (nm == null || !nm.trim()) return;
@@ -20526,15 +20531,16 @@ const ago = (t) => { const s = (Date.now() - t) / 1000; if (s < 60) return "just
 function libBuild() {
   if (LIBUI.el) return LIBUI.el;
   const el = document.createElement("div"); el.id = "libScreen"; el.hidden = true; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Drawings");
-  el.innerHTML = `<div class="libHead"><h2>Drawings</h2><div class="libActs"><button data-a="new" class="primary">+ New drawing</button><button data-a="open">Open file…</button><button data-a="backup">Back up all</button><button data-a="restore">Restore backup…</button><button data-a="close" class="libX" title="Close (Esc)">×</button></div></div>
+  el.innerHTML = `<div class="libHead"><h2>Drawings</h2><div class="libActs"><button data-a="new" class="primary">+ New drawing</button><button data-a="open">Open file…</button><button data-a="backup">Back up all</button><button data-a="restore">Restore backup…</button>${typeof drvHeadButton === "function" ? drvHeadButton() : ""}<button data-a="close" class="libX" title="Close (Esc)">×</button></div></div>
     <p class="libNote">Drawings are kept in this browser and save themselves as you work. Back up or save a file now and then: browsers can clear their storage.</p>
-    <div class="libGrid" data-g="live"></div><div class="libDel"><button data-a="deleted" class="libDelBtn"></button><div class="libGrid" data-g="deleted" hidden></div></div>
+    <div class="libDrive" hidden></div><div class="libGrid" data-g="live"></div><div class="libDel"><button data-a="deleted" class="libDelBtn"></button><div class="libGrid" data-g="deleted" hidden></div></div>
     <input type="file" data-a="restoreIn" accept=".zip,application/zip" hidden>`;
   document.body.append(el); LIBUI.el = el;
   el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-a]"); if (!b) { if (!e.target.closest(".libMenu")) libMenuClose(); return; }
     const a = b.dataset.a, id = b.closest("[data-id]") && b.closest("[data-id]").dataset.id;
     if (a !== "more") libMenuClose();
+    if (typeof drvAction === "function" && drvAction(a, b, id)) return; /* Google Drive (drive.js) */
     if (a === "close") libHide(); else if (a === "new") libNew(); else if (a === "open") { libHide(); openFile(); } else if (a === "backup") libBackup();
     else if (a === "restore") el.querySelector('[data-a="restoreIn"]').click();
     else if (a === "deleted") { LIB.showDeleted = !LIB.showDeleted; libRender(); }
@@ -20551,7 +20557,7 @@ function libMenuClose() { const m = LIBUI.el && LIBUI.el.querySelector(".libMenu
 function libMenu(btn, id) {
   const had = btn.parentNode.querySelector(".libMenu"); libMenuClose(); if (had) return;
   const m = document.createElement("div"); m.className = "libMenu";
-  m.innerHTML = `<button data-a="rename">Rename…</button><button data-a="dup">Duplicate</button><button data-a="file">Save to file…</button><button data-a="del" class="warn">Delete</button>`;
+  m.innerHTML = `<button data-a="rename">Rename…</button><button data-a="dup">Duplicate</button><button data-a="file">Save to file…</button>${typeof drvMenuItems === "function" ? drvMenuItems() : ""}<button data-a="del" class="warn">Delete</button>`;
   btn.parentNode.append(m);
 }
 async function libRender() {
@@ -20560,7 +20566,7 @@ async function libRender() {
   const docs = await libDocs(), cur = libCur(), esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const card = (d, del) => {
     const u = d.thumb ? URL.createObjectURL(d.thumb) : ""; if (u) LIB.urls.push(u);
-    const tags = (d.id === cur ? `<span class="libTag on">open</span>` : "") + (d.handle ? `<span class="libTag" title="Saved to a file: ⌘S writes it again">file</span>` : "");
+    const tags = (d.id === cur ? `<span class="libTag on">open</span>` : "") + (d.handle ? `<span class="libTag" title="Saved to a file: ⌘S writes it again">file</span>` : "") + (typeof drvTag === "function" ? drvTag(d) : "");
     return `<div class="libCard${d.id === cur ? " cur" : ""}" data-id="${esc(d.id)}">
       <div class="libThumb" ${del ? "" : 'data-a="card" tabindex="0" role="button"'} aria-label="${esc(d.name)}">${u ? `<img src="${u}" alt="">` : `<span>${esc((d.name || "?").slice(0, 1).toUpperCase())}</span>`}</div>
       <div class="libMeta"><div class="libName" title="${esc(d.name)}">${esc(d.name)}</div><div class="libSub">${del ? "deleted " + ago(d.deleted) : ago(d.modified)} ${tags}</div></div>
@@ -20571,6 +20577,7 @@ async function libRender() {
   const db = el.querySelector(".libDelBtn"), dg = el.querySelector('[data-g="deleted"]');
   db.hidden = !gone.length; db.textContent = `${LIB.showDeleted ? "▾" : "▸"} Recently deleted (${gone.length})`; dg.hidden = !LIB.showDeleted || !gone.length;
   dg.innerHTML = gone.map((d) => card(d, true)).join("");
+  if (typeof drvRender === "function") drvRender(el, docs);
 }
 async function libShow() { const el = libBuild(); el.hidden = false; await libFlush(true); libRender(); }
 function libHide() { if (LIBUI.el) { LIBUI.el.hidden = true; libMenuClose(); } }
@@ -20600,7 +20607,7 @@ async function libBoot() { // after the start-up restore (or the demo): the open
       }
     } catch (e) { console.warn("autosave restore failed:", e); }
     if (!restored) { demo(); docName = "Quick tour"; setDirty(false); } /* a new user's first drawing: the tour */
-    libBoot();
+    libBoot().then(() => { if (typeof drvResume === "function") drvResume(); }); /* back from Google's sign-in: carry on (drive.js) */
   } catch (err) {
     document.body.insertAdjacentHTML("beforeend",
       `<div class="err"><div><b>Could not load fillcore.wasm</b><br>${err}<br><br>Run <code>./build.sh</code>, then serve this folder over http (e.g. <code>python3 -m http.server -d www</code>).</div></div>`);
