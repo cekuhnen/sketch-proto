@@ -142,12 +142,14 @@
     body.classList.toggle("fsOn", on); body.classList.toggle("fsIPad", on && iPadOS); // iPad: Safari's own × sits at the top left, over the menu
     const settle = () => { try { window.scrollTo(0, 0); resize(); } catch {} dispatchEvent(new Event("resize")); }; // iPadOS reports the new size late and can leave the page scrolled up
     settle(); setTimeout(settle, 250); setTimeout(settle, 700);
+    if (on && iPadOS && !pref("fsTip")) { pref("fsTip", "1"); try { toast("Safari's full screen keeps its × and leaves when a stroke starts at the edge. For a cleaner full screen, add Sketch Proto to the Home Screen (Share → Add to Home Screen) and open it from there."); } catch {} } /* once */
   };
   bFull.onclick = toggleFull; document.addEventListener("fullscreenchange", fullUI); document.addEventListener("webkitfullscreenchange", fullUI);
   window.fcFullScreen = toggleFull;
   addEventListener("keydown", (e) => { if (fsCan && e.ctrlKey && e.metaKey && e.key.toLowerCase() === "f") { e.preventDefault(); e.stopImmediatePropagation(); toggleFull(); } }, true); /* ⌃⌘F, as macOS apps */
   const bLayers = iconBtn("uiLayers", "layers", "Show / hide the layers");
-  TR.append(bLayers, el("span", { class: "uisep" }), bFull); /* (layers next to the view readouts; full screen and hide-controls together at the end) */
+  const fullSep = el("span", { class: "uisep" }); fullSep.hidden = bFull.hidden;
+  TR.append(bLayers, fullSep, bFull); /* (layers next to the view readouts; full screen and hide-controls together at the end) */
   /* Draw freely: hide every control; a faint corner handle or Tab brings them back */
   const bZen = iconBtn("uiZenOn", "zen", "Hide all controls to sketch freely (Tab). A small handle in the top-right corner, or Tab, brings them back."); TR.append(bZen);
   const bZenBack = iconBtn("uiZen", "zen", "Show the controls (Tab)"); bZenBack.hidden = true; body.appendChild(bZenBack);
@@ -482,6 +484,7 @@
   // opened from the desktop (an installed app on Chrome / Edge), and a few things a Home Screen app doesn't need.
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   if (standalone) body.classList.add("pwa");
+  if (standalone && iPadOS) bFull.hidden = fullSep.hidden = true; /* an iPad Home Screen app already fills the screen: Safari's full screen inside it only adds its × (an installed desktop app keeps it: it hides the window's title bar) */
   if ("serviceWorker" in navigator && window.isSecureContext && location.protocol !== "file:") addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch((e) => console.warn("offline copy:", e)); });
   const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   let installEv = null; const miInstall = mi("Install Sketch Proto…", async () => {

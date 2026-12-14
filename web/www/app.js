@@ -85,7 +85,7 @@ let groups = new Map(), activeGroup = null, layerSel = new Set(), layerMulti = f
 const brushOpt = { size: 8, opacity: 1, hardness: 0.8, pSize: true, pOpacity: false, flow: 0.3, airSoft: 1, airGrain: 0.45 }; // pixel brushes (see the paint section)
 const airOpt = { soft: 1, dens: 0.65 }; // vector airbrush: edge softness (0 hard … 1 feathered to nothing), strength (centre opacity)
 let docVer = 0; // bumped by every change and undo/redo (cache key for layer bounds)
-const perf = { on: false, t0: 0, draws: 0, drawMs: 0, drawMax: 0, panelMs: 0, events: 0, engineMs: 0, frames: 0 }; // see perfLoop()
+const perf = { on: false, t0: 0, draws: 0, drawMs: 0, drawMax: 0, panelMs: 0, events: 0, engineMs: 0, frames: 0, shapeMs: 0, liveMs: 0, lives: 0 }; // see perfLoop()
 let maskEdit = false, maskMode = "hide", brush = 16, soft = 0;
 let gradType = "linear", gradEnd = false, gradStop = -1; // gradStop: the selected middle stop (index into gradMid) the colour pickers set, or -1 // Gradient tool: shape, fade out, swatches set the end colour
 let texCtlFrom = null; // fill texture placement: styles before a slider drag
@@ -484,11 +484,17 @@ const taper = (u, F, len) => F.closed ? 1 : Math.min(1, Math.sqrt(Math.max(0, Ma
 // pair needs one cut between them (at the middle), and a cut already there covers it, so few cuts are made.
 function overlapBreaks(F, w, reach) {
   const n = F.n, sp = F.L / Math.max(1, n - 1); if (F.closed || n < 8 || !(sp > 0) || F.L < 4 * w) return [];
-  const gap = Math.ceil(3 * w / sp), cs = Math.max(reach, 1e-6), grid = new Map(), key = (x, y) => Math.floor(x / cs) + "," + Math.floor(y / cs);
-  for (let k = 0; k < n; k++) { const kk = key(F.X[k], F.Y[k]); (grid.get(kk) || grid.set(kk, []).get(kk)).push(k); }
+  const gap = Math.ceil(3 * w / sp), cs = Math.max(reach, 1e-6), grid = new Map(), ck = (gx, gy) => (gx + 1048576) * 4194304 + (gy + 1048576); // a cell's key as a number (exact: cells within ±2²⁰)
+  for (let k = 0; k < n; k++) { const kk = ck(Math.floor(F.X[k] / cs), Math.floor(F.Y[k] / cs)); (grid.get(kk) || grid.set(kk, []).get(kk)).push(k); }
+  // for each i only its nearest j counts: any cut between them also lies between i and every later j (and the greedy
+  // pass below takes the tighter pair first), so the cuts are the same as from all the pairs, at a fraction of the work.
+  // Each cell's list is in order: the first j past i + gap that is close enough ends that cell's search
   const pairs = [];
-  for (let i = 0; i < n; i++) { const gx = Math.floor(F.X[i] / cs), gy = Math.floor(F.Y[i] / cs);
-    for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const j of grid.get((gx + ax) + "," + (gy + ay)) || []) if (j > i + gap && Math.hypot(F.X[i] - F.X[j], F.Y[i] - F.Y[j]) < reach) pairs.push([i, j]); }
+  for (let i = 0; i < n; i++) { const gx = Math.floor(F.X[i] / cs), gy = Math.floor(F.Y[i] / cs); let jm = Infinity;
+    for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) { const C = grid.get(ck(gx + ax, gy + ay)); if (!C) continue;
+      let lo = 0, hi = C.length; while (lo < hi) { const m = (lo + hi) >> 1; if (C[m] <= i + gap) lo = m + 1; else hi = m; } /* first j > i + gap */
+      for (let q = lo; q < C.length; q++) { const j = C[q]; if (j >= jm) break; if (Math.hypot(F.X[i] - F.X[j], F.Y[i] - F.Y[j]) < reach) { jm = j; break; } } }
+    if (jm < Infinity) pairs.push([i, jm]); }
   if (!pairs.length) return [];
   pairs.sort((p, q) => (p[1] - p[0]) - (q[1] - q[0])); // the tightest loops first: their cut also serves the wider ones round them
   const cuts = [];
@@ -521,6 +527,38 @@ function legsAt(F, legs, j, w) {
 }
 // Round ends only at the stroke's own ends (startCap / endCap) and where it turns back; flat where a pass is cut.
 const legCaps = (F, k0, k1, tS, tE, startCap = true, endCap = true) => ((k0 === 0 ? startCap : tS) ? 1 : 0) | ((k1 === F.n - 1 ? endCap : tE) ? 2 : 0);
+// The samples of F within reach (reach[k], world units) of the world rect r, as runs [[k0, k1]…] widened by one sample
+// each way (so a cut there lies off r) — null when that is nearly all of them (then the whole stroke is built as usual).
+// test switches (address ?lo=0 / ?win=0): paint the airbrush at full resolution / build every stroke in progress whole, to compare
+var BENCH = { notex: false, noras: false, hit: 0, miss: 0, why: "" }, LO_OFF = /[?&]lo=0\b/.test(location.search), WIN_OFF = /[?&]win=0\b/.test(location.search);
+// A function of u (a sample's place along the stroke) that works each value out once: the marker's pieces all ask for
+// the same ink strength at the same samples
+function memoU(f) { const M = new Map(); return (u) => { let v = M.get(u); if (v === undefined) { v = f(u); M.set(u, v); } return v; }; }
+function nearRuns(F, reach, r) {
+  if (WIN_OFF) return null;
+  const n = F.n, runs = []; let a = -1, cnt = 0;
+  for (let k = 0; k < n; k++) { const d = typeof reach === "number" ? reach : reach[k], x = F.X[k], y = F.Y[k], near = x >= r[0] - d && x <= r[2] + d && y >= r[1] - d && y <= r[3] + d;
+    if (near) { cnt++; if (a < 0) a = k; } else if (a >= 0) { runs.push([Math.max(0, a - 1), k]); a = -1; } }
+  if (a >= 0) runs.push([Math.max(0, a - 1), n - 1]);
+  if (cnt > 0.85 * n) return null;
+  const out = []; for (const q of runs) { const L = out[out.length - 1]; if (L && q[0] <= L[1]) L[1] = Math.max(L[1], q[1]); else out.push(q); } // runs that touch: one
+  return out;
+}
+// The stretch of the polyline P from arc length s0 to s1 as a brush frame of its own (the airbrush in progress is
+// painted a stretch at a time, see airAcc): U is still the place along the whole stroke and L its whole length, so
+// everything worked out from them (pressure, speed, the waver) matches the whole stroke's; the cuts lie across the
+// polyline's own direction there, so two stretches meeting at s0 share the same edge. noEnd: the stroke goes on past s1;
+// tS / tE: the stretch starts / ends where the stroke turns back (a round end there, as the whole stroke's passes have)
+function secFrame(P, h, s0, s1, noEnd, tS, tE) {
+  const m = P.length / 2, c = new Float64Array(m); for (let i = 1; i < m; i++) c[i] = c[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
+  const L = c[m - 1], seg = (t) => { let lo = 0, hi = m - 1; while (hi - lo > 1) { const md = (lo + hi) >> 1; if (c[md] <= t) lo = md; else hi = md; } return lo; };
+  const pt = (t) => { const i = Math.min(seg(t), m - 2), d = c[i + 1] - c[i], f = d > 0 ? Math.max(0, Math.min(1, (t - c[i]) / d)) : 0; return [P[2 * i] + (P[2 * i + 2] - P[2 * i]) * f, P[2 * i + 1] + (P[2 * i + 3] - P[2 * i + 1]) * f, i]; };
+  const nrm = (i) => { let j = i; while (j < m - 2 && !(c[j + 1] > c[j])) j++; const tx = P[2 * j + 2] - P[2 * j], ty = P[2 * j + 3] - P[2 * j + 1], l = Math.hypot(tx, ty) || 1; return [-ty / l, tx / l]; };
+  const [ax, ay, ia] = pt(s0), [zx, zy, iz] = pt(s1), Q = [ax, ay]; for (let i = ia + 1; i <= iz; i++) if (c[i] > s0 && c[i] < s1) Q.push(P[2 * i], P[2 * i + 1]); Q.push(zx, zy);
+  const F = brushFrame(Q, h), Ls = F.L; F.closed = false; F.L = L; F.Ls = Ls; F.U = F.U.map((u) => L ? (s0 + u * Ls) / L : 0);
+  if (s0 > 0) [F.NX[0], F.NY[0]] = nrm(ia); if (noEnd) [F.NX[F.n - 1], F.NY[F.n - 1]] = nrm(iz);
+  F.sec = { a: s0 > 0, noEnd: !!noEnd, tS: !!tS, tE: !!tE }; return F;
+}
 function subFrame(F, k0, k1) { return { X: F.X.slice(k0, k1 + 1), Y: F.Y.slice(k0, k1 + 1), NX: F.NX.slice(k0, k1 + 1), NY: F.NY.slice(k0, k1 + 1), U: F.U.slice(k0, k1 + 1), n: k1 - k0 + 1, closed: false, L: F.L * (F.U[k1] - F.U[k0]) }; }
 function legParts(F, legs, hw, off, alphaAt, base, extra, j = 0, w = 0) { // bandParts, one set per leg (j: the layer, for legsAt)
   if (!legs.length) return bandParts(F, hw, off, alphaAt, base, extra);
@@ -632,7 +670,7 @@ function brushParts(s, b) {
   if (b.dot && DOT_BRUSHES.has(kind)) return penDot(s, b);
   const alphaAt = b.po && pr && kind !== "ink" && kind !== "line" ? (u) => 0.15 + 0.85 * profileAt(pr, u) : null; // ink and the fine liner stay solid at any pressure (pressure sets its width; its own kinds — shading ink, dilution, ballpoint — have their own strength)
   const solid = (hw, off, base = 1, extra = {}) => alphaAt ? bandParts(F, hw, off, alphaAt, base, extra) : [{ fill: ribbon(F, hw, off), ...(base < 1 ? { alpha: base } : {}), ...extra }];
-  const F = brushFrame(P, Math.max(s.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)))); // s.lh: the stroke in progress, sampled more coarsely
+  const F = s.secF || brushFrame(P, Math.max(s.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)))); // (s.secF: a stretch of the airbrush in progress, see secFrame) s.lh: the stroke in progress, sampled more coarsely
   if (kind === "marker") { // an alcohol marker: a translucent body of nearly full colour at any pressure (speed lays down less), a little uneven, with a darker drying rim just inside the edge and a hair of spread outside it, a soft ink spot where the nib touches down; its own passes blend while wet (a later pass only outside the earlier ones), separate dry strokes darken (multiply), faint streaks that a firm press floods out, feathering where it goes slowly. Tip (b.nt): chisel (a flat nib at an angle — thick across it, thin along it, flat slanted ends; with a pen it can turn with how you hold it), bullet (round, even) or brush (a flexible tip: pressure sets the width). Options: running dry, a colourless blender, wet blending with other marker strokes (see wcPlan)
     const tip = b.nt === "bullet" || b.nt === "brush" ? b.nt : "chisel", h = w / 2, m = Math.max(0.35, w * 0.09), pAt = pr ? (u) => profileAt(pr, u) : () => 0.6, seed = s.id | 0;
     const blender = !!b.cb, dryM = !!b.dr;
@@ -647,7 +685,7 @@ function brushParts(s, b) {
     // can't wet the whole width and the body breaks up into streaks; slowing down it fills in again. brk: 0 whole … 1
     const uT = kT ? F.U[kT] : 2, skOn = b.spk > 0 && !!b.sa && !blender && F.n > 4, skT = 0.85 - 0.7 * Math.min(1, b.spk || 0);
     const brk = (u) => (skOn ? Math.max(0, Math.min(1, ((1 - profileAt(b.sa, u)) / 0.55 - skT) / 0.45)) : 0);
-    const split = (u) => u >= uT || brk(u) > 0.02, lanesOn = kT > 0 || (skOn && F.U.some(split)), body = (f) => (lanesOn ? (u) => (split(u) ? 0 : f(u)) : f); // split: drawn as lanes there
+    const split = memoU((u) => u >= uT || brk(u) > 0.02), lanesOn = kT > 0 || (skOn && F.U.some(split)), body = (f) => (lanesOn ? (u) => (split(u) ? 0 : f(u)) : f); // split: drawn as lanes there
     const fkS0 = b.sa ? 1 - Math.max(0, Math.min(1, (profileAt(b.sa, 0) - 0.45) / 0.55)) : 0, fkE0 = b.sa ? 1 - Math.max(0, Math.min(1, (profileAt(b.sa, 1) - 0.45) / 0.55)) : 0;
     const pool = (u) => F.closed ? 1 : 1 + 0.6 * Math.min(1, dw[0] / 400) * Math.exp(-Math.pow(u * Lw / (0.5 * w), 2)) + 0.6 * Math.min(1, dw[1] / 400) * Math.exp(-Math.pow((1 - u) * Lw / (0.5 * w), 2)); // resting soaks a darker spot
     // the full, wet nib leaves a little more ink where it first touches (and a little where it lifts): a soft spot at the ends (not on a flick)
@@ -661,7 +699,7 @@ function brushParts(s, b) {
     // paper (b.mp): marker paper — crisp, the ink hardly feathers; sketchbook (default); absorbent — the ink bleeds and
     // feathers more, with a lighter, mottled fill
     const mp = b.mp === "marker" || b.mp === "absorbent" ? b.mp : "", feK = mp === "marker" ? 0.15 : mp === "absorbent" ? 2 : 1;
-    const aFn = (u) => Math.min(0.97, aP(u) * spd(u) * pool(u) * touch(u) * tone(u) * (dryM ? 0.62 : 1) * flickA(u) * (mp === "absorbent" ? 0.86 : 1));
+    const aFn = memoU((u) => Math.min(0.97, aP(u) * spd(u) * pool(u) * touch(u) * tone(u) * (dryM ? 0.62 : 1) * flickA(u) * (mp === "absorbent" ? 0.86 : 1))); // (asked for at every sample by each of the many pieces: worked out once)
     // dirty tip (b.dt, with b.pc: the colours under the stroke when it was drawn): going over darker colour the tip picks
     // some up and carries it on for a while — the stroke's colour drifts towards it and recovers
     let tipC = null;
@@ -697,9 +735,19 @@ function brushParts(s, b) {
     // round tips: the half-width along the stroke — bullet: even (a little over half the chisel's width); brush: from a
     // fine point to broad with pressure, tapering at the ends
     const HR = tip === "chisel" ? null : F.U.map((u, k) => { if (tip === "bullet") return h * (b.tw ? 1 : 0.55) * SQ[k]; const d0 = u * Lw, d1 = (1 - u) * Lw, tp = F.closed ? 1 : Math.min(1, Math.sqrt(Math.min(d0, d1) / (1.2 * w))); return h * (0.12 + 0.88 * Math.pow(pr ? pAt(u) : 0.6, 1.2)) * (0.35 + 0.65 * tp); });
+    // the stroke in progress (s.vis: the part of the world drawn again this frame): pieces wholly away from it are not
+    // built (the rest of the stroke is already on the screen); the pieces near it are the whole stroke's, cut the same way.
+    // The body's outline is always whole (the wet passes are clipped by it)
+    const winK = s.vis && !F.closed ? nearRuns(F, F.U.map(() => 2.4 * h + 3 * m), s.vis) : null, winC = winK ? new Int32Array(n + 1) : null;
+    if (winC) { const near = new Uint8Array(n); for (const [a, z] of winK) near.fill(1, a, z + 1); for (let k = 0; k < n; k++) winC[k + 1] = winC[k] + near[k]; }
+    let winOn = false; const away = (a, z) => winOn && winC && winC[z + 1] === winC[a];
+    // a piece always ends where the stroke turns back (rev): the scan along it can start at the last turn before the part
+    // drawn again, and stop after it, with the same pieces as from the start (revN: turns up to k, for the pass index)
+    const lastRev = winC ? new Int32Array(n) : null, revN = winC ? new Int32Array(n) : null;
+    if (winC) for (let k = 1; k < n; k++) { lastRev[k] = rev[k] ? k : lastRev[k - 1]; revN[k] = revN[k - 1] + (rev[k] ? 1 : 0); }
     const strip = (c0, c1, mm, fn, base, extra = {}) => { // the sweep of a piece of the nib (from c0 to c1 across it, −1 … 1). Chisel: a flat rectangular piece (thickness 2·mm) — each side of the stroke is the piece's corner furthest out that way, so it never pinches or twists into a gap. Round tips: a band across the stroke (round ends for the whole width)
       const vary = typeof c0 === "function", A = vary ? c0 : () => c0, Z = vary ? c1 : () => c1, cc = vary ? 0 : (c0 + c1) / 2, hh = vary ? 0 : h * (c1 - c0) / 2;
-      const q = (k) => Math.round(fn(F.U[k]) * 64) / 64, parts = [], whole = !vary && c0 <= -1 && c1 >= 1; let k0 = 0, li = 0; // li: which pass (leg) of the stroke
+      const qc = new Float64Array(n).fill(NaN), q = (k) => { let v = qc[k]; if (v !== v) v = qc[k] = Math.round(fn(F.U[k]) * 64) / 64; return v; }, parts = [], whole = !vary && c0 <= -1 && c1 >= 1; let k0 = 0, li = 0; // li: which pass (leg) of the stroke
       const cf = extra.colorAt; if (cf) { extra = { ...extra }; delete extra.colorAt; }
       // chisel: no cut between pieces close to where the outermost corners switch (a wave crossing level). A cut runs
       // corner to corner and its slant flips there; two cuts closer than the nib is thick crossed, and the pieces
@@ -710,8 +758,11 @@ function brushParts(s, b) {
         const nx = NXn[j], ny = NYn[j], px = -ny, py = nx, sq = SQ[j], cx = X[j] + nx * h * sq * cc, cy = Y[j] + ny * h * sq * cc, nn = sN[j], pp = sP[j], i0 = Math.max(0, j - 2), i1 = Math.min(n - 1, j + 2), tx = X[i1] - X[i0], ty = Y[i1] - Y[i0];
         const ax = nx * hh * sq, ay = ny * hh * sq, bx = px * mm * sq, by = py * mm * sq, c1 = [cx + nn * ax - pp * bx, cy + nn * ay - pp * by], c2 = [cx - nn * ax + pp * bx, cy - nn * ay + pp * by];
         return dir * ((c1[0] - c2[0]) * tx + (c1[1] - c2[1]) * ty) >= 0 ? c1 : c2; }; // the one further out that way
-      for (let k = 1; k < n; k++) {
-        if (k < n - 1 && !rev[k] && ((q(k) === q(k0) && (!cf || cf(F.U[k]) === cf(F.U[k0]))) || (near && near[k] && q(k0) > 0 && q(k) > 0))) continue; const L = [], R = []; /* q > 0: where a piece starts or stops showing (the dry end), cut anyway */
+      let wi = 0; const W = winOn && winK ? winK : null; // W: the runs near the part drawn again (wi: the next one)
+      const next = (k) => { if (!W) return k; while (wi < W.length && k0 > W[wi][1]) wi++; if (wi >= W.length) return -1; const r = lastRev[W[wi][0]]; if (r > k0) { k0 = r; li = revN[r]; return r; } return k; }; // after a piece: jump ahead to the next run's last turn (−1: nothing more near)
+      if (W) { k0 = lastRev[W[0][0]]; li = revN[k0]; }
+      for (let k = k0 + 1; k < n; k++) {
+        if (k < n - 1 && !rev[k] && ((q(k) === q(k0) && (!cf || cf(F.U[k]) === cf(F.U[k0]))) || (near && near[k] && q(k0) > 0 && q(k) > 0))) continue; if (away(k0, k)) { if (rev[k]) li++; k0 = k; k = next(k); if (k < 0) break; continue; } const L = [], R = []; /* q > 0: where a piece starts or stops showing (the dry end), cut anyway */
         if (vary) for (let j = k0; j <= k; j++) { // lanes (the dry end): c0 … c1 are shares of the nib's own cross-section there, so neighbours never overlap and they leave the body exactly
           let ex, ey; if (HR) { ex = NX[j] * HR[j]; ey = NY[j] * HR[j]; } else { const nx = NXn[j], ny = NYn[j], sq = SQ[j], nn = sN[j] ?? sNa[j], pp = sP[j] ?? sPa[j]; ex = nx * h * sq * nn - ny * mm * sq * pp; ey = ny * h * sq * nn + nx * mm * sq * pp; if (ex * NX[j] + ey * NY[j] < 0) { ex = -ex; ey = -ey; } }
           L.push(X[j] + ex * Z(j), Y[j] + ey * Z(j)); R.push(X[j] + ex * A(j), Y[j] + ey * A(j)); }
@@ -727,7 +778,7 @@ function brushParts(s, b) {
         for (let j = R.length - 2; j >= 0; j -= 2) poly.push(R[j], R[j + 1]);
         if (HR && whole && k0 === 0 && !F.closed) cap(poly, X[0], Y[0], NX[0], NY[0], HR[0], 0, -1);
         if (!HR && !vary && k0 === 0 && !F.closed) poly.push(...chiselEnd(0, -1));
-        const al = base * q(k0); if (al > 0.003) parts.push({ fill: poly, alpha: +al.toFixed(4), ...extra, ...(cf ? { color: cf(F.U[k0]) } : {}), mleg: li }); if (rev[k]) li++; k0 = k;
+        const al = base * q(k0); if (al > 0.003) parts.push({ fill: poly, alpha: +al.toFixed(4), ...extra, ...(cf ? { color: cf(F.U[k0]) } : {}), mleg: li }); if (rev[k]) li++; k0 = k; k = next(k); if (k < 0) break;
       }
       return parts;
     };
@@ -735,6 +786,7 @@ function brushParts(s, b) {
     // pooled; b.mg: how strong (1 = 100 %, 0.1 … 2); c0, c1, fn as strip
     const gk = b.mg ?? 1, gz = mkGz(b), grainOn = (c0, c1, fn) => { const a = (u) => Math.round(Math.min(1, fn(u) / 0.6) * 8) / 8; return [...strip(c0, c1, m, a, Math.min(1, 0.5 * gk), { tex: "mkfleck" + gz, color: "paper", comp: "source-over" }), ...strip(c0, c1, m, a, Math.min(1, 0.4 * gk), { tex: "mkspeck" + gz })]; };
     const outlines = strip(-1, 1, m, kT ? (u) => (u < uT ? 1 : 0) : () => 1, 1).map((q) => q.fill); // the body's outline (in pieces), for wet blending between strokes
+    winOn = true;
     if (blender) { // colourless blender: it lifts the ink it goes over — paper colour laid on softly, with a feathered edge
       const lf = (u) => Math.min(0.85, 0.5 * aP(u) / 0.62 * spd(u));
       const parts = [...strip(-1, 1, m, lf, 0.55, { color: "paper" }), ...strip(-1.18, -0.8, m * 2, lf, 0.18, { color: "paper" }), ...strip(0.8, 1.18, m * 2, lf, 0.18, { color: "paper" })];
@@ -1032,8 +1084,8 @@ function brushParts(s, b) {
     // Pauses (b.pz: [[u, ms]…]): holding still anywhere along the stroke builds up a spot there, wider and denser the
     // longer the pen held still (as a real airbrush keeps spraying)
     const sN = (u) => (b.sa ? Math.max(0, Math.min(1, (profileAt(b.sa, u) - 0.45) / 0.55)) : 1), ease = (x) => x * x * (3 - 2 * x);
-    const fkE = b.fk && !F.closed && b.sa && !(dw[1] > 60) ? Math.max(0, (0.8 - sN(1)) / 0.8) : 0, fkS = b.fk && !F.closed && b.sa && !(dw[0] > 60) ? 0.6 * Math.max(0, (0.8 - sN(0)) / 0.8) : 0;
-    const tE = w * (0.6 + 3.4 * fkE), tS = w * (0.5 + 1.5 * fkS);
+    const SEC = F.sec, fkE = b.fk && !F.closed && b.sa && !(dw[1] > 60) && !(SEC && SEC.noEnd) ? Math.max(0, (0.8 - sN(1)) / 0.8) : 0, fkS = b.fk && !F.closed && b.sa && !(dw[0] > 60) ? 0.6 * Math.max(0, (0.8 - sN(0)) / 0.8) : 0;
+    const tE = Math.min(w * (0.6 + 3.4 * fkE), SEC ? Math.max(0.6 * w, 0.95 * F.Ls) : Infinity), tS = w * (0.5 + 1.5 * fkS); // (the pen's end of the stroke in progress: the fade no longer than the stretch drawn again)
     const flick = (u) => (1 - fkE * 0.97 * (1 - ease(Math.min(1, (1 - u) * L / tE)))) * (1 - fkS * 0.9 * (1 - ease(Math.min(1, u * L / tS))));
     const PZ = Array.isArray(b.pz) && !F.closed ? b.pz : [], pzK = (u) => { let q = 0; for (const [uz, ms] of PZ) if (uz > 0 && uz < 1) q += Math.min(1, ms / 800) * Math.exp(-Math.pow((u - uz) * L / (0.4 * w), 2)); return Math.min(1.5, q); };
     // pressure as distance (b.pd): a firm press holds the nozzle close — a small, dense, sharper spot; a light touch far
@@ -1048,54 +1100,77 @@ function brushParts(s, b) {
     const sd = s.id | 0, dU = (u) => u * L / Math.max(w, 1);
     const wav = (u, o) => 1 + 0.06 * noise1(sd + 1200 + o, dU(u) * 0.22) + 0.025 * noise1(sd + 1220 + o, dU(u) * 0.9);
     const trig = (u) => F.closed ? 1 : (1 + 0.22 * (1 - fkS) * Math.exp(-Math.pow(u * L / (0.5 * w), 2))) * (1 - 0.22 * (1 - fkE) * (1 - ease(Math.min(1, (1 - u) * L / (1.2 * w)))));
-    const hR = F.U.map((u) => R * (pd ? 1.35 - 0.75 * pp(u) : pr ? 0.8 + 0.2 * profileAt(pr, u) : 1) * (tlt ? 1 + 0.6 * tlt(u) : 1) * (PZ.length ? 1 + 0.25 * pzK(u) : 1) * wav(u, 0));
-    const str = F.U.map((u) => (pd ? 0.3 + 0.7 * pp(u) : pAt(u)) * spd(u) * rest(u) * (tlt ? 1 - 0.3 * tlt(u) : 1) * flick(u) * (PZ.length ? 1 + 0.5 * pzK(u) : 1) * wav(u, 7) * trig(u)), parts = [];
-    const softK = F.U.map((u) => Math.max(0, Math.min(1, soft * (pd ? 0.55 + 0.45 * (1 - pp(u)) : 1)))); // close: a sharper edge
-    const lean = tlt ? F.U.map((u, k) => { const t = tlt(u), x = profileAt(b.tx, u), y = profileAt(b.ty, u), l = Math.hypot(x, y) || 1; return t * (x * F.NX[k] + y * F.NY[k]) / l; }) : null; // across the stroke, ±1
+    // the stroke in progress (s.vis: the part of the world drawn again this frame): everything below is worked out and
+    // built only along the samples near it (win, KS) — the rest of the stroke is already on the screen. Same shapes there as
+    // the whole stroke's. hRmax: the widest the spray's half-width gets (pressure as distance, tilt, pauses, the waver)
+    const hRmax = R * (pd ? 1.35 : 1) * (tlt ? 1.6 : 1) * (PZ.length ? 1.375 : 1) * 1.09, spF = F.L / Math.max(1, F.n - 1);
+    const capS = SEC ? (SEC.a && !SEC.tS ? 0 : 1) | (SEC.noEnd && !SEC.tE ? 0 : 2) : 3, kU = (u) => Math.max(0, Math.min(F.n - 1, Math.round((u - F.U[0]) / ((F.U[F.n - 1] - F.U[0]) || 1) * (F.n - 1)))); // a stretch: flat where it meets the next; kU: the sample at u
+    const win = s.vis && !F.closed && !SEC ? nearRuns(F, 2.6 * hRmax + 2 * spF, s.vis) : null, KS = win ? win.flatMap(([a, z]) => Array.from({ length: z - a + 1 }, (_, i) => a + i)) : null;
+    const hR = new Array(F.n), str = new Array(F.n), softK = new Array(F.n), lean = tlt ? new Array(F.n) : null, parts = [];
+    const at = (k) => { const u = F.U[k];
+      hR[k] = R * (pd ? 1.35 - 0.75 * pp(u) : pr ? 0.8 + 0.2 * profileAt(pr, u) : 1) * (tlt ? 1 + 0.6 * tlt(u) : 1) * (PZ.length ? 1 + 0.25 * pzK(u) : 1) * wav(u, 0);
+      str[k] = (pd ? 0.3 + 0.7 * pp(u) : pAt(u)) * spd(u) * rest(u) * (tlt ? 1 - 0.3 * tlt(u) : 1) * flick(u) * (PZ.length ? 1 + 0.5 * pzK(u) : 1) * wav(u, 7) * trig(u);
+      softK[k] = Math.max(0, Math.min(1, soft * (pd ? 0.55 + 0.45 * (1 - pp(u)) : 1))); // close: a sharper edge
+      if (lean) { const t = tlt(u), x = profileAt(b.tx, u), y = profileAt(b.ty, u), l = Math.hypot(x, y) || 1; lean[k] = t * (x * F.NX[k] + y * F.NY[k]) / l; } }; // lean: across the stroke, ±1
+    const ok = (k) => { if (hR[k] === undefined) at(k); return k; }; // a sample's values, worked out when first asked for
+    if (KS) for (const k of KS) at(k); else for (let k = 0; k < F.n; k++) at(k);
+    const bandsW = (hwAt, alphaAt, base, extra) => win ? win.flatMap(([a, z]) => z - a < 1 ? [] : bandParts(subFrame(F, a, z), Array.from({ length: z - a + 1 }, (_, i) => hwAt(a + i)), null, alphaAt, base, extra, (a === 0 ? 1 : 0) | (z === F.n - 1 ? 2 : 0))) : bandParts(F, Array.from({ length: F.n }, (_, k) => hwAt(k)), null, alphaAt, base, extra, capS); // bands along the stroke (near the part drawn again)
     // passes build up: spraying back and forth, or looping back over the stroke, adds paint where the passes overlap
     // (each pass its own set of layers; round where the spray turns back, flat — and seamless, the layers are faint —
     // where a pass is only cut to keep it apart from another one crossing it)
-    const legs = reversalLegs(F, w, 1.1 * w);
+    const legs = SEC ? [] : reversalLegs(F, w, 1.1 * w); // (a stretch: its passes build up anyway, laid one after another)
     // fine spray grain (b.gr, 0…1; true = 0.45): the droplets show where the spray thins out — the outer, faint layers are
     // laid as fine dots (each its own turn of the dot pattern, so stacked ones average out towards the middle), while
     // the dense middle, where the droplets run together, stays a smooth film. More grain: the dots reach further in
     const grA = b.gr === true ? 0.45 : Math.max(0, Math.min(1, +b.gr || 0)), grJ = grA > 0 ? Math.round(N * (0.18 + 0.6 * grA)) : 0, grC = 0.62; // grC: the dots' coverage, made up in their strength
     const c = (j) => D * Math.pow(j / N, 1.35); // the opacity after the j outermost layers: very fine steps in the faint tail (no visible outer edge), finer than before in the flat middle
+    // the stroke in progress (s.vis: the part of the world drawn again this frame): the layers are built only along the
+    // samples near it — the rest of the stroke is already on the screen. Same shapes there as the whole stroke's
     for (let j = 1; j <= N; j++) {
       const need = c(j), al = 1 - (1 - c(j)) / (1 - c(j - 1)), hj = new Array(F.n); let any = false;
+      if (win) { for (const k of KS) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; }
+        if (!any) break; for (const k of KS) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9)));
+        const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null, ex = j <= grJ ? { tex: "mist@" + (j % 8) } : {}, aj = ex.tex ? Math.min(1, al / grC) : al;
+        const ranges = legs.length ? legsAt(F, legs, j, w).map(([k0, k1, tS, tE]) => [k0, k1, legCaps(F, k0, k1, tS, tE)]) : [[0, F.n - 1, 3]];
+        for (const [k0, k1, cp] of ranges) { const polys = [];
+          for (const [a0, z0] of win) { const a = Math.max(a0, k0), z = Math.min(z0, k1); if (z - a < 1) continue; polys.push(ribbon(subFrame(F, a, z), hj.slice(a, z + 1), oj && oj.slice(a, z + 1), (a === k0 ? cp & 1 : 0) | (z === k1 ? cp & 2 : 0))); } // flat where the window cuts (off the redrawn part)
+          if (polys.length) parts.push({ ...(polys.length === 1 ? { fill: polys[0] } : { fills: polys }), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
+        continue; }
       for (let k = 0; k < F.n; k++) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; } /* the radius where the profile reaches the needed opacity */
       if (!any) break; for (let k = 0; k < F.n; k++) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9))); // each layer's edge wanders a hair on its own: no contour lines where the layers end close together
       const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null; // the cone: each layer shifted towards where the spray points, the outer (fainter) ones more
       const ex = j <= grJ ? { tex: "mist@" + (j % 8) } : {}, aj = ex.tex ? Math.min(1, al / grC) : al; // grain: the outer layers as dots (see above)
-      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) parts.push({ fill: ribbon(subFrame(F, k0, k1), hj.slice(k0, k1 + 1), oj && oj.slice(k0, k1 + 1), legCaps(F, k0, k1, tS, tE)), alpha: +aj.toFixed(5), ...ex });
-      else parts.push({ fill: ribbon(F, hj, oj), alpha: +aj.toFixed(5), ...ex }); // one seamless shape (pressure is in the widths, so no opacity bands)
+      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) parts.push({ fill: ribbon(subFrame(F, k0, k1), hj.slice(k0, k1 + 1), oj && oj.slice(k0, k1 + 1), legCaps(F, k0, k1, tS, tE)), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) });
+      else parts.push({ fill: ribbon(F, hj, oj, capS), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
     }
     // overspray: a real airbrush scatters a faint haze of fine droplets beyond the soft edge — a few sparse layers of
     // dots, wider and fainter outwards; held far away (pressure as distance, a light touch) the scatter is wider and denser
     { const far = (u) => (pd ? 1 + 0.9 * (1 - pp(u)) : 1); // (through a stencil it is clipped with the rest)
-      for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]]) { const ho = hR.map((v, k) => v * (1 + (fr - 1) * far(F.U[k])));
-        parts.push(...bandParts(F, ho, null, (u) => Math.min(1, str[Math.round(u * (F.n - 1))] * (0.6 + 0.4 * far(u))), Math.min(1, al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); } }
+      for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]])
+        parts.push(...bandsW((k) => hR[ok(k)] * (1 + (fr - 1) * far(F.U[k])), (u) => Math.min(1, str[ok(kU(u))] * (0.6 + 0.4 * far(u))), Math.min(1, al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); }
     for (const [uz, ms] of PZ) { // a pause: a round spot that builds up past the stroke's own strength, towards solid paint
+      if (SEC && (uz <= 0 ? SEC.a : uz >= 1 ? SEC.noEnd : uz < F.U[0] || uz >= F.U[F.n - 1] && SEC.noEnd || uz > F.U[F.n - 1])) continue; // a stretch: only the spots on it
       if (uz <= 0 || uz >= 1) { // before the stroke moved off / where it stopped: the same build-up as a dot
         const k = uz <= 0 ? 0 : F.n - 1, x = F.X[k], y = F.Y[k];
         parts.push(...airDot({ ...s, pts: [x - 0.25, y, x + 0.25, y] }, b, ms - 250, pr ? profileAt(pr, uz) : -1, 0).parts); continue; }
       const kz = Math.min(1, ms / 800); if (kz < 0.08) continue;
-      let k = 0; while (k < F.n - 1 && F.U[k] < uz) k++;
+      let k = 0, k2 = F.n - 1; while (k < k2) { const mq = (k + k2) >> 1; if (F.U[mq] < uz) k = mq + 1; else k2 = mq; } // the first sample at or past it
+      if (win && !KS.includes(k)) continue; ok(k); // (the stroke in progress: a spot away from the part drawn again is already there)
       const Rs = hR[k] * (0.55 + 0.35 * kz), sd = Math.min(0.9, 0.6 * kz * (pd ? 0.3 + 0.7 * pp(uz) : pAt(uz))), sk = softK[k], NS = 14, cs = (j) => sd * Math.pow(j / NS, 1.5);
       for (let j = 1; j < NS; j++) { const gq = cs(j) / sd, rr = Rs * ((1 - sk) + sk * Math.cbrt(-Math.log(gq) / 1.6)); if (rr < 0.05) continue;
         const P = []; for (let a = 0; a < 32; a++) { const t = a / 32 * 6.2832; P.push(F.X[k] + rr * Math.cos(t), F.Y[k] + rr * Math.sin(t)); }
-        parts.push({ fill: P, alpha: +(1 - (1 - cs(j)) / (1 - cs(j - 1))).toFixed(5) }); }
+        parts.push({ fill: P, alpha: +(1 - (1 - cs(j)) / (1 - cs(j - 1))).toFixed(5), lo: 1 }); }
     }
     if (b.sp && !F.closed) { // spits (option): where the trigger is pressed the airbrush spits a few droplets — small round dots
       // round the start, a couple flung on ahead; now and then one more along a long stroke
       const seed = s.id | 0, dot = (x, y, r) => { const P = []; for (let a = 0; a < 14; a++) { const t = a / 14 * 6.2832; P.push(x + r * Math.cos(t), y + r * Math.sin(t)); } return P; };
-      const at = (u, along, across) => { const k = Math.round(u * (F.n - 1)), tx = F.NY[k], ty = -F.NX[k]; return [F.X[k] + tx * along + F.NX[k] * across, F.Y[k] + ty * along + F.NY[k] * across]; };
-      const nS = 4 + Math.round(5 * (0.5 + 0.5 * noise1(seed + 900, 0.3))), s0 = D * str[0];
-      for (let i = 0; i < nS; i++) { const h1 = 0.5 + 0.5 * noise1(seed + 910 + i, 0.7), h2 = noise1(seed + 930 + i, 1.3), h3 = 0.5 + 0.5 * noise1(seed + 950 + i, 2.1);
+      const at = (u, along, across) => { const k = kU(u), tx = F.NY[k], ty = -F.NX[k]; return [F.X[k] + tx * along + F.NX[k] * across, F.Y[k] + ty * along + F.NY[k] * across]; };
+      const nS = 4 + Math.round(5 * (0.5 + 0.5 * noise1(seed + 900, 0.3))), s0 = D * str[ok(0)];
+      if (!(SEC && SEC.a)) for (let i = 0; i < nS; i++) { const h1 = 0.5 + 0.5 * noise1(seed + 910 + i, 0.7), h2 = noise1(seed + 930 + i, 1.3), h3 = 0.5 + 0.5 * noise1(seed + 950 + i, 2.1);
         const [x, y] = at(0, R * (-0.4 + 2.2 * h1 * h1), R * 1.3 * h2), r = R * (0.025 + 0.1 * h3 * h3); parts.push({ fill: dot(x, y, r), alpha: +Math.min(0.95, 0.55 + 0.5 * s0).toFixed(3) }); }
-      const extra = Math.floor(L / (12 * w)); for (let i = 0; i < extra; i++) { if (0.5 + 0.5 * noise1(seed + 970 + i, 0.9) < 0.6) continue; const u = (i + 0.5) / Math.max(1, extra), [x, y] = at(u, 0, R * 1.1 * noise1(seed + 990 + i, 1.7)); parts.push({ fill: dot(x, y, R * (0.03 + 0.05 * (0.5 + 0.5 * noise1(seed + 995 + i, 0.4)))), alpha: 0.8 }); }
+      const extra = Math.floor(L / (12 * w)); for (let i = 0; i < extra; i++) { if (0.5 + 0.5 * noise1(seed + 970 + i, 0.9) < 0.6) continue; const u = (i + 0.5) / Math.max(1, extra); if (SEC && (u < F.U[0] || u >= F.U[F.n - 1])) continue; const [x, y] = at(u, 0, R * 1.1 * noise1(seed + 990 + i, 1.7)); parts.push({ fill: dot(x, y, R * (0.03 + 0.05 * (0.5 + 0.5 * noise1(seed + 995 + i, 0.4)))), alpha: 0.8 }); }
     }
-    if (b.sk) { const spk = pr ? (u) => 2 - 1.6 * profileAt(pr, u) : () => 1; for (const [fr, al] of [[1.05, 0.18], [0.7, 0.2]]) { const hj = hR.map((v) => v * fr); parts.push(...bandParts(F, hj, null, (u) => pAt(u) * spk(u) * 0.5, Math.min(1, al * D / 0.65), { tex: "speckle" }).filter((q) => q.alpha > 0.003)); } } // optional speckle
+    if (b.sk) { const spk = pr ? (u) => 2 - 1.6 * profileAt(pr, u) : () => 1; for (const [fr, al] of [[1.05, 0.18], [0.7, 0.2]]) parts.push(...bandsW((k) => hR[ok(k)] * fr, (u) => pAt(u) * spk(u) * 0.5, Math.min(1, al * D / 0.65), { tex: "speckle" }).filter((q) => q.alpha > 0.003)); } // optional speckle
     // stencil (b.st): everything sprayed only inside the shapes — or, as a frisket (b.sf), only outside them. Lifted
     // (b.se "lift" / "high": the mask held above the paper) the edge goes soft: the spray creeps under the mask and
     // thins out before it. Each piece is clipped by the stencil moved a little (16 offsets over a disc of 0.22 / 0.5
@@ -1109,7 +1184,11 @@ function brushParts(s, b) {
       clip.clipAll = mk(0, 0);
       if (CK) { const r = (b.se === "high" ? 0.5 : 0.22) * w; clip.clipAllK = Array.from({ length: CK }, (_, i) => { const rad = r * Math.sqrt((i + 0.5) / CK), a = i * 2.399963; return mk(rad * Math.cos(a), rad * Math.sin(a)); }); parts.forEach((q, i) => { q.ck = (i * 7) % CK; }); }
     }
-    return { comp: null, parts, ...clip };
+    // the soft layers (lo) have no detail finer than their fade: on screen they can be painted at a lower resolution and
+    // scaled up (see loPaint) — only when the whole edge is feathered (a harder edge, from Softness or pressure as distance, would blur)
+    // (loW: the narrowest the half-width can get — the same for the stroke in progress and the finished one)
+    const loW = soft >= 0.98 && !pd ? R * (pr ? 0.8 : 1) * 0.91 : 0;
+    return { comp: null, parts, ...clip, ...(loW > 0 ? { loW } : {}) };
   }
   if (kind === "smudge") { // dragged, blended paint (like a pastel / charcoal smudge or a blender): a soft body with a smooth falloff (no hard edge) that thins out as the paint runs out, and fine bristle streaks that run the whole length, wander a little across it, vary smoothly in strength and run out one by one at the end (a frayed tail); pressure sets the strength (or how far the paint reaches)
     // tool (b.tt): finger — smooth and soft; stump — a firm paper blending stump: tighter, grainy, runs out sooner;
@@ -1364,7 +1443,7 @@ function lightAdjust(g, s, b) {
 function partsOf(s, b, cp) {
   const key = `${b.spk || 0}|${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.mz ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.sk ?? ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
   let e = brushCache.get(s);
-  if (!e || e.key !== key) { let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); } // the stroke's opacity (b.op) scales every piece
+  if (!e || e.key !== key) { const t0 = perf.on ? performance.now() : 0; let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); if (perf.on && s.id === 0) perf.shapeMs += performance.now() - t0; } /* (readout: the stroke in progress only) */ // the stroke's opacity (b.op) scales every piece
   return e.g;
 }
 const grainCache = new Map();
@@ -1560,10 +1639,11 @@ function pieceIn(p, r) { // does the piece's box meet the world rect r?
 // is scaled, and the stroke is drawn sharp ~0.3 s after it stops). Only strokes whose pieces all multiply (or all lay
 // normally): those come out the same drawn as one picture. Big pictures (> 2.5 M px) are drawn directly; all
 // pictures together stay under STROKE_RASTER_MAX pixels (least recently used go first).
-const strokeRaster = new Map(), STROKE_RASTER_MAX = 8e6; let strokeRasterPx = 0, strokeRasterK = 0, strokeRasterZoomT = 0;
+const strokeRaster = new Map(), STROKE_RASTER_MAX = 8e6; let strokeRasterPx = 0, rasterFrame = 0, strokeRasterK = 0, strokeRasterZoomT = 0;
 const outlineIds = new WeakMap(); let outlineUid = 0;
 const outlineId = (o) => { let i = outlineIds.get(o); if (i == null) outlineIds.set(o, (i = ++outlineUid)); return i; };
 function strokeRasterOK(g) {
+  if (BENCH.noras) return false;
   if (g._rok == null) g._rok = g.parts.some((p) => p.tex || p.grain) && g.parts.every((p) => !p.comp) && (!g.comp || g.comp === "multiply" || g.comp === "darken");
   return g._rok;
 }
@@ -1573,32 +1653,43 @@ function strokeRasterBox(g) {
     g._rbb = a <= c ? [a, b, c, d] : null; }
   return g._rbb;
 }
-function drawStrokeRaster(c, s, b, cp, wr, g) { // → true when drawn from (or into) its picture
-  if (c.canvas.width !== cv.width || c.canvas.height !== cv.height) return false; // on screen only (exports draw directly)
-  const T = c.getTransform(), k = Math.hypot(T.a, T.b); if (!(k > 0)) return false;
-  const bb = strokeRasterBox(g); if (!bb) return false;
-  const W = Math.ceil((bb[2] - bb[0]) * k) + 4, H = Math.ceil((bb[3] - bb[1]) * k) + 4; if (W * H > 2.5e6 || W > 4096 || H > 4096) return false;
+function drawStrokeRaster(c, s, b, cp, wr, g, grp = 0, op = null) { // → true when drawn from (or into) its picture (grp: drawn as in a group; op: laid on with this blend instead of the stroke's)
+  if (c.canvas.width !== cv.width || c.canvas.height !== cv.height) { BENCH.why = `target ${c.canvas.width}×${c.canvas.height} ≠ ${cv.width}×${cv.height}`; return false; } // on screen only (exports draw directly)
+  const T = c.getTransform(), k = Math.hypot(T.a, T.b); if (!(k > 0)) { BENCH.why = "scale 0"; return false; }
+  const bb0 = strokeRasterBox(g); if (!bb0) { BENCH.why = "no box"; return false; }
+  // a stroke bigger than the screen allows (zoomed in): only the part on screen and a margin round it is kept (made
+  // again when the view has moved past that); part: the part that must be in it now
+  const LIM = Math.max(2.5e6, 1.6 * cv.width * cv.height), inv = T.inverse(), viewW = (m) => { const mx = m * cv.width, my = m * cv.height, X = [], Y = []; for (const [x, y] of [[-mx, -my], [cv.width + mx, -my], [cv.width + mx, cv.height + my], [-mx, cv.height + my]]) { const q = inv.transformPoint(new DOMPoint(x, y)); X.push(q.x); Y.push(q.y); } return [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]; };
+  const cut = (a, v) => [Math.max(a[0], v[0]), Math.max(a[1], v[1]), Math.min(a[2], v[2]), Math.min(a[3], v[3])];
+  let bb = bb0, W = Math.ceil((bb[2] - bb[0]) * k) + 4, H = Math.ceil((bb[3] - bb[1]) * k) + 4, part = null;
+  if (W * H > LIM || W > 4096 || H > 4096) { part = cut(bb0, viewW(0)); if (!(part[2] > part[0] && part[3] > part[1])) return true; // (none of it on screen)
+    bb = cut(bb0, viewW(0.12)); W = Math.ceil((bb[2] - bb[0]) * k) + 4; H = Math.ceil((bb[3] - bb[1]) * k) + 4; if (W * H > LIM || W > 4096 || H > 4096) { BENCH.why = `too big ${W}×${H}`; return false; } }
   const now = performance.now(); if (Math.abs(k / (strokeRasterK || k) - 1) > 1e-3) { strokeRasterZoomT = now; setTimeout(() => draw(), 320); } strokeRasterK = k;
-  const sig = s.color + "|" + (g.parts.some((p) => p.color === "paper") ? paperColor() : "") + "|" + (paperReact() ? paperTex.kind : "") + "|" + (wr ? [wr.others, wr.earlier, wr.pEarlier].map((A) => (A || []).map(outlineId).join(",")).join("/") : "");
+  const sig = (grp || 0) + "|" + s.color + "|" + (g.parts.some((p) => p.color === "paper") ? paperColor() : "") + "|" + (paperReact() ? paperTex.kind : "") + "|" + (wr ? [wr.others, wr.earlier, wr.pEarlier].map((A) => (A || []).map(outlineId).join(",")).join("/") : "");
   let e = strokeRaster.get(g); const zooming = now - strokeRasterZoomT < 300 || isPanning();
-  if (!(e && e.sig === sig && (Math.abs(e.k / k - 1) < 1e-3 || (zooming && e.k / k > 0.4 && e.k / k < 2.5)))) {
+  const holds = !e || !e.bb || (part ? part[0] >= e.bb[0] && part[1] >= e.bb[1] && part[2] <= e.bb[2] && part[3] <= e.bb[3] : e.bb === bb0); // (a kept part still covers what is on screen)
+  if (!(e && e.sig === sig && holds && (Math.abs(e.k / k - 1) < 1e-3 || (zooming && e.k / k > 0.4 && e.k / k < 2.5)))) {
+    // room for it: pictures not used in this frame are let go, oldest first; if that is not enough (zoomed in, many big
+    // strokes on screen), this one is drawn directly — letting go of ones just used would only make them all again each frame
+    const MAXPX = Math.max(STROKE_RASTER_MAX, 3 * cv.width * cv.height); // (about three screens' worth: a large screen zoomed in needs more)
+    if (e) { strokeRaster.delete(g); strokeRasterPx -= e.px; e = null; }
+    for (const [kk, v] of strokeRaster) { if (strokeRasterPx + W * H <= MAXPX) break; if (v.f === rasterFrame) continue; strokeRaster.delete(kk); strokeRasterPx -= v.px; }
+    if (strokeRasterPx + W * H > MAXPX) { BENCH.why = "no room"; return false; }
     const cvs = document.createElement("canvas"); cvs.width = W; cvs.height = H; const oc = cvs.getContext("2d");
     // unturned view: the picture's pixels on the screen's (device = k·world + e), so until the view moves it is copied 1:1
     const al = Math.abs(T.b) < 1e-9 && Math.abs(T.c) < 1e-9, D0 = al ? Math.floor(bb[0] * k + T.e) - 2 : 0, D1 = al ? Math.floor(bb[1] * k + T.f) - 2 : 0;
     if (al) oc.setTransform(k, 0, 0, k, T.e - D0, T.f - D1); else oc.setTransform(k, 0, 0, k, 2 - bb[0] * k, 2 - bb[1] * k);
-    drawBrushStrokeNow(oc, s, b, cp, wr, 0, g);
-    if (e) strokeRasterPx -= e.px;
-    e = { k, sig, cv: cvs, px: W * H, x: al ? (D0 - T.e) / k : bb[0] - 2 / k, y: al ? (D1 - T.f) / k : bb[1] - 2 / k, w: W / k, h: H / k }; strokeRasterPx += e.px;
+    drawBrushStrokeNow(oc, s, b, cp, wr, grp, g);
+    e = { k, sig, bb, cv: cvs, px: W * H, x: al ? (D0 - T.e) / k : bb[0] - 2 / k, y: al ? (D1 - T.f) / k : bb[1] - 2 / k, w: W / k, h: H / k }; strokeRasterPx += e.px;
   }
-  strokeRaster.delete(g); strokeRaster.set(g, e); // most recently used last
-  for (const [kk, v] of strokeRaster) { if (strokeRasterPx <= STROKE_RASTER_MAX || kk === g) break; strokeRaster.delete(kk); strokeRasterPx -= v.px; }
-  c.save(); c.globalAlpha = 1; c.globalCompositeOperation = g.comp || "source-over"; c.drawImage(e.cv, e.x, e.y, e.w, e.h); c.restore();
+  e.f = rasterFrame; strokeRaster.delete(g); strokeRaster.set(g, e); // most recently used last
+  c.save(); if (!op) c.globalAlpha = 1; c.globalCompositeOperation = op || g.comp || "source-over"; c.drawImage(e.cv, e.x, e.y, e.w, e.h); c.restore();
   return true;
 }
 function drawBrushStroke(c, s, b, cp, wr, grp) { // grp: drawn into a wet marker group (normal blending, a little stronger: see markerWetGroups)
   const g = partsOf(s, b, cp);
-  if (!grp && !s.vis && strokeRasterOK(g) && drawStrokeRaster(c, s, b, cp, wr, g)) return;
-  drawBrushStrokeNow(c, s, b, cp, wr, grp, g);
+  if (!grp && !s.vis && strokeRasterOK(g) && drawStrokeRaster(c, s, b, cp, wr, g)) { BENCH.hit++; return; }
+  BENCH.miss++; if (!BENCH.why) BENCH.why = `grp ${!!grp} vis ${!!s.vis} ok ${strokeRasterOK(g)} comp ${g.comp || "-"} ${[...new Set(g.parts.map((q) => q.comp).filter(Boolean))].join(",")}`; drawBrushStrokeNow(c, s, b, cp, wr, grp, g);
 }
 function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
   c.save();
@@ -1612,10 +1703,44 @@ function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
     else { c.strokeStyle = col; c.lineWidth = p.width; c.lineCap = c.lineJoin = "round"; c.setLineDash(p.dash || []); c.stroke(p.path ||= polyPath(p.line, !!p.closed)); }
     if (clip) c.restore();
   };
+  if (g.loW && !s.secF && !grp && !g.comp && !g.out && !g.clipAll && !g.clips && loPaint(c, s, g, one)) /* (a stretch of the airbrush in progress: full resolution — scaled up, its cut ends would blur into a light seam where two meet) */ { c.restore(); return; }
   const groups = new Map(), vis = s.vis; // pieces with the same clip rules are drawn under one clip (their order doesn't matter: multiply) // vis: only this part of the world is drawn (the stroke in progress near the pen): pieces wholly outside it are skipped
-  for (const p of g.parts) for (const [key, sp, k] of (vis && !pieceIn(p, vis) ? [] : partVariants(g, p, wr))) { if (!sp.length) { one(p, k); continue; } let G = groups.get(key); if (!G) groups.set(key, G = { sp, items: [] }); G.items.push([p, k]); }
+  for (const p of g.parts) if (!(BENCH.notex && p.tex)) for (const [key, sp, k] of (vis && !pieceIn(p, vis) ? [] : partVariants(g, p, wr))) { if (!sp.length) { one(p, k); continue; } let G = groups.get(key); if (!G) groups.set(key, G = { sp, items: [] }); G.items.push([p, k]); }
   for (const G of groups.values()) { c.save(); applyClips(c, G.sp); for (const [p, k] of G.items) one(p, k); c.restore(); }
   c.restore();
+}
+// Soft airbrush layers at a lower resolution: the stroke's fade spans many device pixels (g.loW: its narrowest
+// half-width, world units), so its layers are painted into a smaller picture — LO_PX pixels across that fade at least —
+// and laid on scaled up. Each run of soft layers in a row is one picture (the order of the pieces is kept: grain, overspray
+// and spits stay sharp, drawn as usual). It costs a fraction of the pixels (¼ at half size), which is what slows the airbrush
+// on older iPads; the stroke in progress and the finished one are drawn the same way, so nothing changes when the pen lifts.
+const LO_PX = 12; let loCv = null;
+function loPaint(c, s, g, one) { // → false: draw as usual
+  if (LO_OFF) return false;
+  const T = c.getTransform(), k = Math.hypot(T.a, T.b), st = Math.floor(g.loW * k / LO_PX); if (!(st >= 2)) return false;
+  const f = 1 / st; // a whole number of device pixels per picture pixel, on a grid fixed to the canvas: every frame and every part samples the same points
+  const W = c.canvas.width, H = c.canvas.height, vis = s.vis, toDev = (x, y) => [T.a * x + T.c * y + T.e, T.b * x + T.d * y + T.f];
+  let run = [];
+  const flush = () => {
+    if (!run.length) return; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of run) { const v = p.vb; for (const [x, y] of [toDev(v[0], v[1]), toDev(v[2], v[1]), toDev(v[2], v[3]), toDev(v[0], v[3])]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+    if (vis) { let a = Infinity, b = Infinity, e = -Infinity, d = -Infinity; for (const [x, y] of [toDev(vis[0], vis[1]), toDev(vis[2], vis[1]), toDev(vis[2], vis[3]), toDev(vis[0], vis[3])]) { if (x < a) a = x; if (x > e) e = x; if (y < b) b = y; if (y > d) d = y; } x0 = Math.max(x0, a); y0 = Math.max(y0, b); x1 = Math.min(x1, e); y1 = Math.min(y1, d); } // the stroke in progress: only near the pen
+    x0 = Math.max(0, Math.floor(x0 / st) * st - 2 * st); y0 = Math.max(0, Math.floor(y0 / st) * st - 2 * st); x1 = Math.min(W, Math.ceil(x1) + 2); y1 = Math.min(H, Math.ceil(y1) + 2);
+    const items = run; run = []; if (!(x1 > x0 && y1 > y0)) return;
+    const w = Math.ceil((x1 - x0) * f) + 1, h = Math.ceil((y1 - y0) * f) + 1;
+    if (!loCv || loCv.canvas.width < w || loCv.canvas.height < h) { const e = document.createElement("canvas"); e.width = Math.max(w, loCv ? loCv.canvas.width : 0); e.height = Math.max(h, loCv ? loCv.canvas.height : 0); loCv = e.getContext("2d"); }
+    const o = loCv; o.setTransform(1, 0, 0, 1, 0, 0); o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, w + 1, h + 1);
+    o.setTransform(T.a * f, T.b * f, T.c * f, T.d * f, (T.e - x0) * f, (T.f - y0) * f); o.fillStyle = s.color;
+    for (const p of items) { o.globalAlpha = Math.min(1, p.alpha ?? 1); o.fill(p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill)); }
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; c.imageSmoothingEnabled = true;
+    c.drawImage(o.canvas, 0, 0, (x1 - x0) * f, (y1 - y0) * f, x0, y0, x1 - x0, y1 - y0); c.restore();
+  };
+  for (const p of g.parts) {
+    if (vis && !pieceIn(p, vis)) continue;
+    if (p.lo && (p.fill || p.fills) && !p.color && !p.comp && !p.tex && !p.grain) { pieceIn(p, [-1e12, -1e12, 1e12, 1e12]); run.push(p); continue; }
+    flush(); one(p);
+  }
+  flush(); return true;
 }
 // Smooth (pen) strokes are drawn from their control points as exact Bézier curves (the same
 // Catmull-Rom → Bézier conversion as SVG export), so they stay smooth at any zoom and on dense
@@ -1800,6 +1925,9 @@ function markerWetGroups(sc, B, cps) { // marker groups and watercolour groups: 
 let wetScratch = null;
 function drawWetGroup(c, G, B, cps) { // the group's strokes drawn on their own (normal blending, so coats build up to full colour), then laid on the paper with multiply at the group's cap
   const W = c.canvas.width, H = c.canvas.height; if (!W || !H) return;
+  if (G.strokes.length === 1 && !G.wr) { // one stroke on its own (a glazing airbrush): its kept picture — the stroke drawn alone, as here — laid on with multiply
+    const s = G.strokes[0], b = B.get(s.id), cp = cps && cps.get(s.id), g = b && partsOf(s, b, cp);
+    if (g && !s.vis && strokeRasterOK(g)) { const a0 = c.globalAlpha; c.globalAlpha = a0 * G.cap; const ok = drawStrokeRaster(c, s, b, cp, null, g, 1 / G.cap, "multiply"); c.globalAlpha = a0; if (ok) { BENCH.hit++; return; } } }
   if (!wetScratch || wetScratch.canvas.width !== W || wetScratch.canvas.height !== H) { const cv2 = document.createElement("canvas"); cv2.width = W; cv2.height = H; wetScratch = cv2.getContext("2d"); }
   const T = c.getTransform(); let x0 = 0, y0 = 0, x1 = W, y1 = H; // only the group's box (G.bb, world) when it has one: cheaper for many small groups
   if (G.bb) { const [a0, b0, a1, b1] = G.bb, X = [], Y = []; for (const [x, y] of [[a0, b0], [a1, b0], [a1, b1], [a0, b1]]) { X.push(T.a * x + T.c * y + T.e); Y.push(T.b * x + T.d * y + T.f); }
@@ -1978,7 +2106,8 @@ function renderLayers(c, R, withLive, list = layers, inGroup = false) {
 
 // Redraws are batched: draw() asks for one at the next screen frame, however many pointer events
 // arrive before it (an Apple Pencil sends up to 240 a second). drawNow() renders at once.
-function liveStroke() { // the Pen / Line stroke in progress → { ps, lb }
+function liveStroke() { /* timed for the speed readout: building the stroke so far counts as shapes */ const t0 = perf.on ? performance.now() : 0, S = liveStroke0(); if (perf.on) { const d = performance.now() - t0; perf.shapeMs += d; perf.liveMs += d; } return S; }
+function liveStroke0() { // the Pen / Line stroke in progress → { ps, lb }
   if (isDotTap(live) && performance.now() - live.tDown > 120) { const D = dotOf(live); return { ps: { id: 0, pts: D.pts, color: ink, width }, lb: D.b }; } // a resting tip: the dot so far
   const now = performance.now(), rest = live.kind === "pen" && live.tFirst != null && DOT_BRUSHES.has(vbrush) ? [live.tFirst - live.tDown, now - live.tLast] : undefined; // resting shows while drawing
   let lb = newBrush(live.kind === "pen" ? pressureProfile(live.pts, live.prs) : undefined, live.kind === "pen" ? speedProfile(live.pts, live.ts) : undefined, rest, live.kind === "pen" ? sideTl(live) || tiltProfile(live.pts, live.tls) : undefined, live.kind === "pen" ? tiltDirProfile(live.pts, live.tds) : undefined);
@@ -1987,7 +2116,7 @@ function liveStroke() { // the Pen / Line stroke in progress → { ps, lb }
   const flat = live.kind === "pen" && live.pred ? [...live.pts.flat(), ...live.pred.flat()] : live.pts.flat(), ps = { id: 0, pts: live.kind === "pen" && flat.length >= 6 ? catmullDense(flat, 4) : flat, color: ink, width, lh: 0.75 / view.s }; // the pen previews the smooth curve it will become; lh: the brush outline sampled no finer than ~¾ screen px while drawing (the stroke is rebuilt every frame)
   return { ps, lb };
 }
-function drawLivePen(t, S = liveStroke()) { drawStrokeAs(t, S.ps, S.lb); drawSymCopies(t, S.ps, S.lb); } // (t: in world units)
+function drawLivePen(t, S) { S ||= liveStroke(); const t0 = perf.on ? performance.now() : 0; drawStrokeAs(t, S.ps, S.lb); drawSymCopies(t, S.ps, S.lb); if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; } } // (t: in world units)
 // The part of the screen the stroke in progress may have changed since the last frame (device px [x0, y0, x1, y1]):
 // from where its points first differ, back along it by as far as an end can reach (tapers, flicks, end dots), to its
 // end now and then, widened by how far a brush reaches sideways. null: all of it (the first frame, a shape held, …).
@@ -2106,8 +2235,59 @@ function drawAppended(c, add, L, R) { // as paintLayer draws them (after everyth
 // The Pen / Line stroke so far, kept in picture a (base with the stroke on it): only the part of the screen it changed since
 // the last frame is drawn again — base put back there, then the whole stroke drawn clipped to it (the same pixels as
 // drawing it all, at a fraction of the cost on a long stroke).
+// The airbrush in progress, a stretch at a time: building and painting its whole spray again near the pen each frame
+// is too slow with a wide nozzle (the part that may change reaches far back: on an older iPad 5 frames a second). So
+// once the stroke has moved on past a stretch (it no longer changes: well behind the pen, behind the last points the
+// curve may still bend through), that stretch is painted once onto "airbs" (the picture below with the paint so far)
+// and left there; each frame only the short tip at the pen is drawn again on top. The stretches meet edge to edge;
+// where the stroke crosses itself they build up like passes. On lift the stroke is drawn whole as usual (the same spray,
+// though where it loops tightly or was drawn quickly it may settle a little). Address ?ap=0: the old way, to compare
+var AP_OFF = /[?&]ap=0\b/.test(location.search);
+const airLive = (S) => !AP_OFF && live && live.kind === "pen" && !live.shape && S.lb && S.lb.kind === "airbrush" && !S.lb.dot && S.ps.pts.length >= 6;
+function airAcc(a, base, R, S) {
+  const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)));
+  let A = snap.air; const first = !A || A.base !== base;
+  if (first) A = snap.air = { base, bs: snapCopy("airbs", base.canvas), s0: 0, P0: null, rect: null };
+  const c = new Float64Array(m); for (let i = 1; i < m; i++) c[i] = c[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
+  const L = c[m - 1], nReal = live.pts.length; // what no longer changes: the curve through the points up to the third last (the
+  let iS = Math.max(0, 4 * (nReal - 3)); const P0 = A.P0; // ones after it, and the predicted ones, still bend it), and nothing that moved since the last frame
+  if (P0) { const n = Math.min(iS, P0.length / 2 - 1); let i = 0; while (i <= n && P0[2 * i] === P[2 * i] && P0[2 * i + 1] === P[2 * i + 1]) i++; iS = Math.min(iS, Math.max(0, i - 1)); } else iS = 0;
+  const tip = 1.5 * w, sT = Math.min(c[Math.min(iS, m - 1)], L - tip), M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12];
+  const pd = lb.pd && lb.pr, tl = lb.tl && lb.tx, hRm = 0.5 * w * (pd ? 1.35 : 1) * (tl ? 1.6 : 1) * (lb.pz ? 1.375 : 1) * 1.13, pad = Math.max(1.4 * w, hRm * (1 + 0.7 * (pd ? 1.9 : 1)) + (tl ? 0.45 * hRm : 0)) + 4 / view.s;
+  const rectOf = (s0, s1) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
+    for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
+    return worldRectDev(box, pad, R, M); };
+  const paint1 = (t, s0, s1, noEnd, tS, tE) => { worldXf(t, R); for (const mm of M) { const Q = mm ? applyM(mm, P) : P; drawStrokeAs(t, { ...ps, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE) }, lb); } };
+  // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
+  // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
+  const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
+  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of reversalCuts({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab) A.turns.push(pos); } }
+  turns.sort((x, y) => x - y);
+  const paint = (t, s0, s1, noEnd) => { let a = s0; for (const q of turns) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, a === A.s0 ? A.tS : true, true); a = q; } paint1(t, a, s1, noEnd, a === A.s0 ? A.tS : true, false); };
+  let D = first ? [0, 0, R.w, R.h] : A.rect;
+  if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
+    const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
+  const rt = rectOf(A.s0, L); D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
+  D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
+  if (D[2] > D[0] && D[3] > D[1]) { a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over";
+    a.beginPath(); a.rect(D[0], D[1], D[2] - D[0], D[3] - D[1]); a.clip(); a.clearRect(D[0], D[1], D[2] - D[0], D[3] - D[1]);
+    a.drawImage(A.bs.canvas, D[0], D[1], D[2] - D[0], D[3] - D[1], D[0], D[1], D[2] - D[0], D[3] - D[1]);
+    paint(a, A.s0, L, false); a.restore(); } // the tip, at the pen
+  if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; }
+}
+const rectUnion = (A, B) => !A ? B : !B ? A : [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
+function worldRectDev(box, pad, R, M = [null]) { // a world box, widened by pad, → device px [x0, y0, x1, y1] (with its mirror copies)
+  if (!(box[2] >= box[0])) return null;
+  const v = R.v, k = R.r * v.s, co = Math.cos(v.r || 0), si = Math.sin(v.r || 0), out = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const mm of M) for (const [x0, y0] of [[box[0] - pad, box[1] - pad], [box[2] + pad, box[1] - pad], [box[2] + pad, box[3] + pad], [box[0] - pad, box[3] + pad]]) {
+    const [x, y] = mm ? applyM(mm, [x0, y0]) : [x0, y0], sx = k * co * x - k * si * y + R.r * v.x, sy = k * si * x + k * co * y + R.r * v.y;
+    out[0] = Math.min(out[0], sx); out[1] = Math.min(out[1], sy); out[2] = Math.max(out[2], sx); out[3] = Math.max(out[3], sy); }
+  return [Math.floor(out[0]) - 2, Math.floor(out[1]) - 2, Math.ceil(out[2]) + 2, Math.ceil(out[3]) + 2];
+}
 function liveAcc(a, base, R) {
-  const S = liveStroke(), D = liveDirty(snap.prev, S, R) || [0, 0, R.w, R.h]; snap.prev = S;
+  const S0 = liveStroke(); if (airLive(S0)) return airAcc(a, base, R, S0);
+  if (snap.air) { snap.air = null; snap.prev = null; } // (was painted a stretch at a time: all of it again)
+  const S = S0, D = liveDirty(snap.prev, S, R) || [0, 0, R.w, R.h]; snap.prev = S;
   if (!(D[2] > D[0] && D[3] > D[1])) return;
   a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over";
   a.beginPath(); a.rect(D[0], D[1], D[2] - D[0], D[3] - D[1]); a.clip(); a.clearRect(D[0], D[1], D[2] - D[0], D[3] - D[1]);
@@ -2264,8 +2444,9 @@ function perfLoop() {
       `canvas ${f(perf.draws ? perf.drawMs / perf.draws : 0)} ms (max ${f(perf.drawMax)}) · panels ${f(perf.draws ? perf.panelMs / perf.draws : 0)} ms\n` +
       `pointer ${f(perf.events * s)} events/s (${perf.draws ? f(perf.events / perf.draws) : 0} per redraw)\n` +
       `engine ${f(perf.engineMs * s)} ms/s (${f(perf.engineMs / dt * 100)} % busy)\n` +
+      (perf.lives ? `stroke in progress ${f(perf.liveMs / perf.lives)} ms: shapes ${f(perf.shapeMs / perf.lives)} ms, painting ${f(Math.max(0, perf.liveMs - perf.shapeMs) / perf.lives)} ms\n` : "") +
       `${cv.width}×${cv.height} px at ${window.devicePixelRatio || 1}×`;
-    Object.assign(perf, { t0: now, draws: 0, drawMs: 0, drawMax: 0, panelMs: 0, events: 0, engineMs: 0, frames: 0 });
+    Object.assign(perf, { t0: now, draws: 0, drawMs: 0, drawMax: 0, panelMs: 0, events: 0, engineMs: 0, frames: 0, shapeMs: 0, liveMs: 0, lives: 0 });
   }
   requestAnimationFrame(perfLoop);
 }
@@ -2276,7 +2457,7 @@ function setPerf(on) {
 }
 function drawNow() {
   if (!cv.width || !cv.height) return; // hidden or zero-size window: nothing to draw into
-  const t = performance.now(), css = getComputedStyle(document.documentElement);
+  const t = performance.now(), css = getComputedStyle(document.documentElement); rasterFrame++; // (kept stroke pictures used in this frame are not let go for others: see drawStrokeRaster)
   try { m3GridSync(); } catch {} // a grid that follows a 3D model's camera (model3d.js)
   try { m3SceneSync(); } catch {} // models locked to the grid: drawn again when it or their picture changes
   screenXf(ctx);
@@ -3191,6 +3372,36 @@ $("fastNav").onclick = () => { prefs.fastNav = prefs.fastNav === false; savePref
 $("liteBrush").onclick = () => { prefs.liteBrush = !prefs.liteBrush; savePrefs(); speedUI(); docVer++; snap = null; snapDirty = true; draw(); toast(prefs.liteBrush ? "Lighter brushes on: markers leave out their faint fringe, streaks and feathering, watercolours their fibre edge (faster redraws; tones, fades and the airbrush unchanged)." : "Lighter brushes off: full detail."); };
 speedUI();
 if (prefs.perf && DEV_HOST) setPerf(true);
+// Speed test (address ?bench, test servers only): times redrawing, panning and zooming the open drawing, as it is, without
+// the textured pieces (airbrush haze, grain) and without the kept stroke pictures, and shows the results on screen
+if (DEV_HOST && /[?&]bench\b/.test(location.search)) setTimeout(() => runBench(), 2500);
+async function runBench() {
+  const box = document.createElement("pre"); box.style.cssText = "position:fixed;left:12px;top:12px;z-index:100000;background:#fff;color:#000;font:13px/1.35 ui-monospace,monospace;padding:12px 14px;border:1px solid #999;border-radius:8px;max-width:90vw;white-space:pre-wrap;box-shadow:0 4px 20px #0003";
+  document.body.append(box); const lines = []; const say = (t) => { lines.push(t); box.textContent = lines.join("\n"); };
+  const raf = () => new Promise((r) => requestAnimationFrame(r)), wait = (ms) => new Promise((r) => setTimeout(r, ms)), v0 = { ...view };
+  const dq = /[?&]doc=([\w.-]+)/.exec(location.search); if (dq) { await libNew(); loadDoc(await (await fetch(dq[1], { cache: "no-store" })).json(), "Bench"); await wait(500); Object.assign(v0, view); } // (a test drawing from the server)
+  const sc = sceneOf(active); let parts = 0, tex = 0; for (const st of sc ? sc.strokes : []) { const b = brushOf(active, st.id); if (!b) continue; const g = partsOf(st, b); parts += g.parts.length; tex += g.parts.filter((q) => q.tex).length; }
+  say(`Speed test · ${cv.width}×${cv.height} px at ${window.devicePixelRatio || 1}× · zoom ${view.s.toFixed(3)} · ${sc ? sc.strokes.length : 0} strokes, ${parts} pieces (${tex} textured)\n${navigator.userAgent.replace(/.*(iPad|Mac OS X [\d_]+|Windows NT [\d.]+).*?(Version\/[\d.]+|Chrome\/[\d.]+)?.*/, "$1 $2")}\nframe = time between screen updates (60 fps = 16.7 ms) · cpu = drawing code\n`);
+  const phase = async (name, n, step) => { const fr = [], cpu = []; await raf(); let last = performance.now(); BENCH.hit = BENCH.miss = 0; BENCH.why = "";
+    for (let i = 0; i < n; i++) { if (step) step(i); snapDirty = true; const t0 = performance.now(); drawNow(); cpu.push(performance.now() - t0); await raf(); const now = performance.now(); fr.push(now - last); last = now; }
+    const hm = `  pictures ${(BENCH.hit / n).toFixed(0)}/${((BENCH.hit + BENCH.miss) / n).toFixed(0)}${BENCH.why ? " (" + BENCH.why + ")" : ""}`;
+    const md = (a) => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; }, f = (x) => x.toFixed(x < 10 ? 1 : 0).padStart(5);
+    return `${name.padEnd(26)} frame ${f(md(fr))} ms (worst ${f(Math.max(...fr))})  cpu ${f(md(cpu))} ms${hm}`; };
+  const zoomAt = (f) => { const cx = cv.width / (2 * (window.devicePixelRatio || 1)), cy = cv.height / (2 * (window.devicePixelRatio || 1)); view.x = cx - (cx - view.x) * f; view.y = cy - (cy - view.y) * f; view.s *= f; };
+  const runs = [["as it is", {}], ["without textured pieces", { notex: true }], ["without kept pictures", { noras: true }]];
+  for (const [nm, fl] of runs) {
+    Object.assign(view, v0); BENCH.notex = !!fl.notex; BENCH.noras = !!fl.noras; strokeRaster.clear(); strokeRasterPx = 0; navPic = null; snap = null;
+    say(`— ${nm}`);
+    say(await phase("redraw (pictures kept)", 15));
+    say(await phase("redraw (pictures made)", 4, () => { strokeRaster.clear(); strokeRasterPx = 0; }));
+    say(await phase("pan", 40, () => { view.x += 6; }));
+    say(await phase("zoom in / out", 40, (i) => zoomAt(i < 20 ? 1.02 : 1 / 1.02)));
+    await wait(450); say(await phase("first frame after zoom", 1));
+    say(await phase("zoom to 2× and pan", 30, (i) => { if (i === 0) zoomAt(2); view.x += 6; }));
+  }
+  BENCH.notex = BENCH.noras = false; strokeRaster.clear(); strokeRasterPx = 0; Object.assign(view, v0); navPic = null; snap = null; draw();
+  say(`\nkept pictures: ${(strokeRasterPx / 1e6).toFixed(1)} Mpx · done (tap to close)`); box.onclick = () => box.remove();
+}
 $("penOnly").onclick = () => { setPenOnly(!prefs.penOnly); toast(prefs.penOnly ? "Pencil only: fingers pan, pinch and turn; only the pen draws." : "Fingers draw again (two fingers pan and pinch)."); };
 setSteady(steady); setPenOnly(prefs.penOnly);
 
@@ -4654,12 +4865,7 @@ function abGridLine(ax, v, e) { // the nearest grid line (square / isometric gri
 // g.abGuides keeps what it snapped to (drawn pink by drawAbGuides).
 function abSnapBox(g, b0, tx, ty, e, skip) {
   g.abGuides = null; if (!b0 || !snapOn(e)) return [tx, ty];
-  if (!g.abT) { // the targets, once per gesture: [x lines, y lines], each { v, b: the rectangle it belongs to }
-    const T = [[], []], add = (r) => { for (const ax of [0, 1]) for (const v of [r[ax], (r[ax] + r[ax + 2]) / 2, r[ax + 2]]) T[ax].push({ v, b: r }); };
-    for (const a of artboards) add([a.x, a.y, a.x + a.w, a.y + a.h]);
-    for (const L of layers) if (L.kind === "paint" && L.visible) for (const im of imgsOf(L)) { if (skip && skip.has(L.id + ":" + im.id)) continue; try { add(bboxOf(imgSelQuad(im).flat())); } catch {} }
-    g.abT = T;
-  }
+  abTargets(g, skip);
   const tol = 8 / view.s, out = [tx, ty], hit = [null, null];
   for (const ax of [0, 1]) {
     const lo = b0[ax] + out[ax], hi = b0[ax + 2] + out[ax], mid = (lo + hi) / 2; let best = null;
@@ -4669,6 +4875,34 @@ function abSnapBox(g, b0, tx, ty, e, skip) {
   const mv = [b0[0] + out[0], b0[1] + out[1], b0[2] + out[0], b0[3] + out[1]], guides = [];
   hit.forEach((t, ax) => { if (t) guides.push({ ax: ax ? "y" : "x", v: t.v, b: t.b, mv }); });
   if (guides.length) g.abGuides = guides;
+  return out;
+}
+function abTargets(g, skip) { // the snap targets, once per gesture: [x lines, y lines], each { v, b: the rectangle it belongs to }
+  if (g.abT) return g.abT;
+  const T = [[], []], add = (r) => { for (const ax of [0, 1]) for (const v of [r[ax], (r[ax] + r[ax + 2]) / 2, r[ax + 2]]) T[ax].push({ v, b: r }); };
+  for (const a of artboards) add([a.x, a.y, a.x + a.w, a.y + a.h]);
+  for (const L of layers) if (L.kind === "paint" && L.visible) for (const im of imgsOf(L)) { if (skip && skip.has(L.id + ":" + im.id)) continue; try { add(bboxOf(imgSelQuad(im).flat())); } catch {} }
+  return g.abT = T;
+}
+// A scale handle snaps the same way: the sides that move (with Alt, both sides of that axis) onto an artboard's or another
+// image's edge or middle, within ~8 px. Only for a box that is square to the page (not rotated, or by quarter turns).
+// m0: the box's transform at the start, A: the fixed point, G: the dragged handle (both in its own axes), [sx, sy] the scale
+// so far, uni: one scale for both axes (a corner without Shift), alt: about the centre. → [sx, sy] adjusted; g.abGuides.
+function abSnapScale(g, m0, b, A, G, sx, sy, mode, uni, alt, e, skip) {
+  g.abGuides = null; if (!snapOn(e)) return [sx, sy];
+  const sq = Math.abs(m0[1]) < 1e-9 && Math.abs(m0[2]) < 1e-9 ? 0 : Math.abs(m0[0]) < 1e-9 && Math.abs(m0[3]) < 1e-9 ? 1 : -1; if (sq < 0) return [sx, sy]; // 0: own x → page x; 1: own x → page y
+  const T = abTargets(g, skip), tol = 8 / view.s, wA = mPt(m0, A), wG = mPt(m0, G), S = [sx, sy], best = [null, null];
+  const axes = mode === "corner" ? [0, 1] : [Math.abs(G[0] - A[0]) > Math.abs(G[1] - A[1]) ? 0 : 1];
+  for (const la of axes) { // la: the box's own axis; wa: the page axis it lies along
+    const wa = sq ? 1 - la : la, cA = wA[wa], k = wG[wa] - cA; if (Math.abs(k) < 1e-9) continue;
+    for (const sg of alt ? [1, -1] : [1]) { const v = cA + sg * S[la] * k; // a moving side now (sg -1: the opposite side, Alt)
+      for (const t of T[wa]) { const d = t.v - v; if (Math.abs(d) < tol && (!best[la] || Math.abs(d) < Math.abs(best[la].d))) best[la] = { d, t, s: (t.v - cA) / (sg * k), wa }; } }
+  }
+  const ok = (q) => q && q.s > 0.02; let out = [sx, sy], hit = [];
+  if (uni) { const q = [best[0], best[1]].filter(ok).sort((a, c) => Math.abs(a.d) - Math.abs(c.d))[0]; if (q) { out = [q.s, q.s]; hit = [q]; } }
+  else for (const la of [0, 1]) if (ok(best[la]) && Math.sign(best[la].s) === Math.sign(S[la])) { out[la] = best[la].s; hit.push(best[la]); }
+  if (hit.length) { const [x0, y0, x1, y1] = b, D = [out[0], 0, 0, out[1], A[0] - out[0] * A[0], A[1] - out[1] * A[1]], M = mulM(m0, D), mv = bboxOf([[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => mPt(M, p)).flat());
+    g.abGuides = hit.map((q) => ({ ax: q.wa ? "y" : "x", v: q.t.v, b: q.t.b, mv })); }
   return out;
 }
 function drawAbGuides(px) {
@@ -5681,6 +5915,7 @@ function placeMove(g, p, e) {
       else sx = sy = Math.max(0.02, ((q[0] - A[0]) * dx + (q[1] - A[1]) * dy) / (dx * dx + dy * dy));
     } else if (g.hi === 5 || g.hi === 7) sx = clamp((q[0] - A[0]) / dx);
     else sy = clamp((q[1] - A[1]) / dy);
+    [sx, sy] = abSnapScale(g, m0, P.b, A, G, sx, sy, g.mode, g.mode === "corner" && !e.shiftKey, !!e.altKey, e, g.img != null ? new Set([g.layer + ":" + g.img]) : null); // the moving sides onto artboards and other images
     m = mulM(m0, [sx, 0, 0, sy, A[0] - sx * A[0], A[1] - sy * A[1]]);
   }
   if (g.img != null) { const im = imgsOf(L).find((x) => x.id === g.img); if (im) { const D = mulM(m, invM(g.m0)); if (g.q0) im.q = g.q0.map((p) => mPt(D, p)); if (g.lat0) im.lat = { n: g.lat0.n, P: g.lat0.P.map((p) => mPt(D, p)) }; im.m = mulM(D, g.mi0); if (im.model && im.model.scene) { const b = (g.from.imgs || []).find((x) => x.id === im.id); try { m3SceneNorm(im, g.mi0, b && b.model ? b.model.spin || 0 : null); } catch {} } } docVer++; } // (a model locked to the grid turns instead of its picture)
