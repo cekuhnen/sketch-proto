@@ -520,8 +520,8 @@ const taper = (u, F, len) => F.closed ? 1 : Math.min(1, Math.sqrt(Math.max(0, Ma
 // to cut it at, so the two passes are separate pieces and overlap (and darken) like two strokes would. Two
 // samples overlap when they are closer than reach but more than 3 widths apart along the stroke; each such
 // pair needs one cut between them (at the middle), and a cut already there covers it, so few cuts are made.
-function overlapBreaks(F, w, reach, have = []) { // have: cuts already made (they serve the pairs round them)
-  const n = F.n, sp = F.L / Math.max(1, n - 1); if (F.closed || n < 8 || !(sp > 0) || F.L < 4 * w) return [];
+function overlapBreaks(F, w, reach, have = [], min = 4 * w) { // have: cuts already made (they serve the pairs round them); min: none in a shorter stroke
+  const n = F.n, sp = F.L / Math.max(1, n - 1); if (F.closed || n < 8 || !(sp > 0) || F.L < min) return [];
   const gap = Math.ceil(3 * w / sp), cs = Math.max(reach, 1e-6), grid = new Map(), ck = (gx, gy) => (gx + 1048576) * 4194304 + (gy + 1048576); // a cell's key as a number (exact: cells within ±2²⁰)
   for (let k = 0; k < n; k++) { const kk = ck(Math.floor(F.X[k] / cs), Math.floor(F.Y[k] / cs)); (grid.get(kk) || grid.set(kk, []).get(kk)).push(k); }
   // for each i only its nearest j counts: any cut between them also lies between i and every later j (and the greedy
@@ -1249,6 +1249,9 @@ function brushParts(s, b) {
       // the colour is rounded in every layer too (a dark grey's 28 · 4/255 = 0.4 → 0: black): of the strengths from a0 up, the one this colour comes through best (with some 14 layers left at least)
       const rgb = rgbOfHex(s.color), lost = (n) => rgb.reduce((q, v) => q + Math.abs(Math.round(v * n / 255) - v * n / 255), 0) / n + 0.004 * n; let nIn = a0; for (let n = a0 + 1; n <= Math.min(Math.max(9, a0 + 3), (t2 - t1) * 255 / 14); n++) if (lost(n) < lost(nIn)) nIn = n; const aIn = nIn / 255;
       for (let t = 0; ;) { const al = t < t1 ? 2 / 255 : aIn, e = t - Math.log(1 - al), mid = (t + e) / 2; if (mid > t2) break; LY.push([xAt(Math.min(e, t2)), c(xAt(mid) + 0.5), al, false]); t = e; } }
+    let DISC = null; if (s.unDisc && AF && SEC && !b.sp && !b.sk && !(b.st && b.st.length)) { // a stretch merged into the pass so far (airAcc), only each layer's width per sample, no outlines (see airDiscs)
+      const H = [], al = []; for (const [j, need, aj] of LY) { const hj = new Float64Array(F.n); let any = false; for (let k = 0; k < F.n; k++) { const g = need / (D * str[k]), sk = softK[k], v = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * (g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6))); if (v > 0.02) any = true; hj[k] = v * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9)); } if (!any) break; H.push(hj); al.push(aj); }
+      DISC = { V: lean && lean.map((q, k) => 0.45 * (q[0] * F.NX[k] + q[1] * F.NY[k])), NX: F.NX, NY: F.NY, X: F.X, Y: F.Y, n: F.n, H, al, lo: Math.min(...hR) / (soft >= 0.98 && !pd ? 1 : 3), /* (a harder edge: finer) */ ends: [SEC.jA && [SEC.u0, 1], SEC.jZ && [SEC.u1, -1]].filter(Boolean).map(([u, dir]) => { const k = Math.max(0, Math.min(F.n - 1, (u - F.U[0]) / ((F.U[F.n - 1] - F.U[0]) || 1) * (F.n - 1))), sp = (F.U[F.n - 1] - F.U[0]) * L / Math.max(1, F.n - 1); return { k, dir, x: lerpK(F.X, k), y: lerpK(F.Y, k), nx: lerpK(F.NX, k), ny: lerpK(F.NY, k), reach: 0.8 * w / sp, join: AIR_JOIN * w / sp, w: AIR_JOIN * w }; }) }; }
     // the stroke in progress (s.vis: the part of the world drawn again this frame): the layers are built only along the
     // samples near it — the rest of the stroke is already on the screen. Same shapes there as the whole stroke's
     // loops: where the stroke comes back over itself it is cut on the way round, so the two passes are pieces of their own
@@ -1264,7 +1267,7 @@ function brushParts(s, b) {
       if (G.closed) return [...K.slice(1).flatMap((k, i) => part((v) => v.slice(K[i], k + 1), k - K[i] + 1, 0)), ...part((v) => [...v.slice(K[last - 1]), ...v.slice(1, K[0] + 1)], z - K[last - 1] + 1 + K[0], 0)]; // (a closed stroke: its end runs on into its start)
       return E.slice(1).flatMap((k, i) => part((v) => v.slice(E[i], k + 1), k - E[i] + 1, (i === 0 ? cp & 1 : 0) | (i === last ? cp & 2 : 0))); };
     const byLeg = grE && legs.length && !win ? legs.map(() => []) : null; // even tone: pass after pass, as they were sprayed (and as the stroke in progress lays them) — laid layer after layer over all passes, the rounding to 255 steps added up to a darker scribble
-    for (const [li, [j, need, aj, dots]] of LY.entries()) {
+    for (const [li, [j, need, aj, dots]] of DISC ? [] : LY.entries()) {
       const hj = new Array(F.n); let any = false;
       if (win) { for (const k of KS) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; }
         if (!any) break; for (const k of KS) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9)));
@@ -1295,7 +1298,7 @@ function brushParts(s, b) {
       if (SEC && (uz <= 0 ? SEC.a : uz >= 1 ? SEC.noEnd : uz < U0 || uz >= U1 && SEC.noEnd || uz > U1)) continue; // a stretch: only the spots on it
       if (uz <= 0 || uz >= 1) { // before the stroke moved off / where it stopped: the same build-up as a dot
         const k = uz <= 0 ? 0 : F.n - 1, x = F.X[k], y = F.Y[k];
-        parts.push(...airDot({ ...s, pts: [x - 0.25, y, x + 0.25, y] }, b, ms - 250, pr ? profileAt(pr, uz) : -1, 0).parts); continue; }
+        parts.push(...airDot({ ...s, secF: undefined, unDisc: false, pts: [x - 0.25, y, x + 0.25, y] }, b, ms - 250, pr ? profileAt(pr, uz) : -1, 0).parts); continue; }
       const kz = Math.min(1, ms / 800); if (kz < 0.08) continue;
       let k = 0, k2 = F.n - 1; while (k < k2) { const mq = (k + k2) >> 1; if (F.U[mq] < uz) k = mq + 1; else k2 = mq; } // the first sample at or past it
       if (win && !KS.includes(k)) continue; ok(k); // (the stroke in progress: a spot away from the part drawn again is already there)
@@ -1313,6 +1316,7 @@ function brushParts(s, b) {
         const [x, y] = at(0, R * (-0.4 + 2.2 * h1 * h1), R * 1.3 * h2), r = R * (0.025 + 0.1 * h3 * h3); parts.push({ fill: dot(x, y, r), alpha: +Math.min(0.95, 0.55 + 0.5 * s0).toFixed(3) }); }
       const extra = Math.floor(L / (12 * w)); for (let i = 0; i < extra; i++) { if (0.5 + 0.5 * noise1(seed + 970 + i, 0.9) < 0.6) continue; const u = (i + 0.5) / Math.max(1, extra); if (SEC && (u < U0 || u >= U1)) continue; const [x, y] = at(u, 0, R * 1.1 * noise1(seed + 990 + i, 1.7)); parts.push({ fill: dot(x, y, R * (0.03 + 0.05 * (0.5 + 0.5 * noise1(seed + 995 + i, 0.4)))), alpha: 0.8 }); }
     }
+    if (DISC) return { af: { gr: 0, q: 1 }, parts: [], disc: { ...DISC, spots: parts } };
     if (b.sk) { const spk = pr ? (u) => 2 - 1.6 * profileAt(pr, u) : () => 1; for (const [fr, al] of [[1.05, 0.18], [0.7, 0.2]]) parts.push(...bandsW((k) => hR[ok(k)] * fr, (u) => pAt(u) * spk(u) * 0.5, Math.min(1, al * D / 0.65), { tex: "speckle" }).filter((q) => q.alpha > 0.003)); } // optional speckle
     // stencil (b.st): everything sprayed only inside the shapes — or, as a frisket (b.sf), only outside them. Lifted
     // (b.se "lift" / "high": the mask held above the paper) the edge goes soft: the spray creeps under the mask and
@@ -2010,18 +2014,66 @@ function airField(g, s) { // the stroke's whole field, small, for any zoom → {
 // stroke's (airField) – filling some 60 wide, soft outlines at the screen's full size took most of a frame. The small
 // picture's points lie on one grid for the whole stroke (from the page's origin, square to the screen also when the canvas
 // is turned: laid on at an angle, single pixels were left out): so the stretches still add up without a seam. → false: not worth it, or its edge too hard
-let airSm = null;
+// s.un ({ st, m }, see airAcc): a pass painted so far whose next stretch can't be joined on cleanly: the two count once where
+// both lie (the layers lie one inside the other: the larger value is what one outline round both would give), worked out
+// here point by point; m: the pass so far per symmetry copy (s.uk). s.unSave: kept there, not painted
+let airSm = null, airSmU = null;
 function airSmall(c, s, g, k) {
-  if (!g.loW || g.clipAll || k * g.loW < 1.6 * FLD_PX || g.parts.some((p) => !p.lo)) return false;
-  const T = c.getTransform(), st = k * g.loW / FLD_PX, ma = T.a / st, mb = T.b / st, mc = T.c / st, md = T.d / st; // st: device px per point of the small picture
+  const un = s.un; if (!g.loW || g.clipAll || (!un && k * g.loW < 1.6 * FLD_PX) || g.parts.some((p) => !p.lo)) return false;
+  const T = c.getTransform(), st = un ? (un.st ||= Math.max(1, k * g.loW / FLD_PX)) : k * g.loW / FLD_PX, ma = T.a / st, mb = T.b / st, mc = T.c / st, md = T.d / st; // st: device px per point of the small picture
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of g.parts) for (const P of p.fills || [p.fill]) for (let i = 0; i < P.length; i += 2) { const x = ma * P[i] + mc * P[i + 1], y = mb * P[i] + md * P[i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   if (!(x1 >= x0)) return true; const X = Math.floor(x0) - 2, Y = Math.floor(y0) - 2, W = Math.ceil(x1) + 2 - X, H = Math.ceil(y1) + 2 - Y; if (W * H > FLD_MAX) return false;
+  if (un) return airMerge(c, s, g, k, T, st, [ma, mb, mc, md], X, Y, W, H);
   if (!airSm || airSm.canvas.width < W || airSm.canvas.height < H) { const e = document.createElement("canvas"); e.width = Math.ceil(Math.max(W, airSm ? airSm.canvas.width : 0) / 64) * 64; e.height = Math.ceil(Math.max(H, airSm ? airSm.canvas.height : 0) / 64) * 64; airSm = e.getContext("2d"); }
   const o = airSm; o.setTransform(1, 0, 0, 1, 0, 0); o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, o.canvas.width, o.canvas.height); o.setTransform(ma, mb, mc, md, -X, -Y); airPieces(o, s, g, k / st);
   c.save(); c.globalAlpha = 1; c.globalCompositeOperation = "lighter"; c.imageSmoothingEnabled = true; c.setTransform(1, 0, 0, 1, T.e, T.f); c.drawImage(o.canvas, 0, 0, W, H, X * st, Y * st, W * st, H * st); c.restore(); return true;
 }
+function airMerge(c, s, g, k, T, st, A, X, Y, W, H) {
+  const B = s.un.m.get(s.uk), x0 = B ? Math.min(X, B.X) : X, y0 = B ? Math.min(Y, B.Y) : Y, w = (B ? Math.max(X + W, B.X + B.W) : X + W) - x0, h = (B ? Math.max(Y + H, B.Y + B.H) : Y + H) - y0; if (w * h > FLD_MAX) return false;
+  if (!airSmU || airSmU.canvas.width < w || airSmU.canvas.height < h) { const e = document.createElement("canvas"); e.width = Math.ceil(Math.max(w, airSmU ? airSmU.canvas.width : 0) / 64) * 64; e.height = Math.ceil(Math.max(h, airSmU ? airSmU.canvas.height : 0) / 64) * 64; airSmU = e.getContext("2d", { willReadFrequently: true }); }
+  const o = airSmU; let im, d; o.setTransform(1, 0, 0, 1, 0, 0);
+  if (g.disc) { im = o.createImageData(w, h); d = im.data; airDiscs(d, w, h, g.disc, A, -x0, -y0); }
+  else { o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, o.canvas.width, o.canvas.height); o.setTransform(...A, -x0, -y0); airPieces(o, s, g, k / st); o.setTransform(1, 0, 0, 1, 0, 0); im = o.getImageData(0, 0, w, h); d = im.data; }
+  if (B) for (let y = 0; y < B.H; y++) { let i = 4 * ((y + B.Y - y0) * w + B.X - x0) + 3, j = y * B.W; for (let x = 0; x < B.W; x++, i += 4, j++) if (B.d[j] > d[i]) d[i] = B.d[j]; }
+  if (s.unSave) { const n = new Uint8Array(w * h); for (let i = 0; i < n.length; i++) n[i] = d[4 * i + 3]; s.un.m.set(s.uk, { X: x0, Y: y0, W: w, H: h, d: n }); return true; }
+  o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, w + 4, h + 4); o.putImageData(im, 0, 0); c.save(); /* (cleared a little past its edge too: scaled up, what an earlier frame left there showed as a hairline) */ c.globalAlpha = 1; c.globalCompositeOperation = "lighter"; c.imageSmoothingEnabled = true; c.setTransform(1, 0, 0, 1, T.e, T.f); c.drawImage(o.canvas, 0, 0, w, h, x0 * st, y0 * st, w * st, h * st); c.restore(); return true;
+}
+// What the nozzle's round spots leave along the samples Q, into the alpha of d (w × h points; A, e, f: world → points): at
+// each point the strongest spot over it – the same as one outline round each layer, for a fraction of the work in small
+// circles, where those outlines run over themselves many times. Q.ends: where it meets another stretch, straight across (dir 1:
+// starts there, −1: ends there): the spots near it fade out across that line over ± AIR_JOIN widths, as the other's layers come in (joinKs)
+const airLut = new Float64Array(2048);
+function airDiscs(d, w, h, Q, A, e, f) {
+  const q = Math.hypot(A[0], A[1]), N = Q.H.length, BIN = 4; if (!N && !Q.spots.length) return;
+  const E = Q.ends.map((v) => { const mir = A[0] * A[3] - A[1] * A[2] < 0 ? -1 : 1, nx = (A[0] * v.nx + A[2] * v.ny) / q, ny = (A[1] * v.nx + A[3] * v.ny) / q; return { ...v, px: A[0] * v.x + A[2] * v.y + e - 0.5, py: A[1] * v.x + A[3] * v.y + f - 0.5, tx: ny * mir * v.dir, ty: -nx * mir * v.dir, r: Math.max(0.5, v.w * q) }; }); // (the way the stroke goes: a quarter turn from its side)
+  const all = (k) => { for (let t = k, v = 0; t >= 0; t--) { v += airLut[t]; airLut[t] = v; } }, add = (r, al, nb) => { const a = Math.max(0, Math.min(nb, Math.round((r - 0.5) * BIN))), z = Math.min(nb, Math.round((r + 0.5) * BIN)); for (let t = a; t < z; t++) airLut[t] += al / (z - a); if (z <= a) airLut[a] += al; };
+  for (let k = 0; k < Q.n; k++) { const cx = A[0] * Q.X[k] + A[2] * Q.Y[k] + e - 0.5, cy = A[1] * Q.X[k] + A[3] * Q.Y[k] + f - 0.5, R = N ? Math.min(500, Q.H[0][k] * q + 0.5) : 0; if (!(R > 0.6)) continue; const nb = Math.ceil(R * BIN) + 2;
+    let out = false, n1 = null, n2 = null; for (const v of E) { const o = (k - v.k) * v.dir; if (o < -v.join - 1) out = true; else if (o < v.reach) { if (n1) n2 = v; else n1 = v; } } if (out) continue;
+    airLut.fill(0, 0, nb + 1); // each layer counts up to its width, fading over one point there (as an outline's soft edge)
+    for (let i = 0; i < N; i++) { const r = Q.H[i][k] * q; if (r >= 0.1) add(r, Q.al[i] * 255, nb); }
+    all(nb); const top = airLut[0];
+    // tilt: each layer leans over to the side by lv of its width (as leanOn); r: the width of the one whose edge runs through the point
+    const lv = Q.V ? Q.V[k] : 0, vx = lv * (A[0] * Q.NX[k] + A[2] * Q.NY[k]) / q, vy = lv * (A[1] * Q.NX[k] + A[3] * Q.NY[k]) / q, v1 = 1 - lv * lv;
+    if (Math.abs(lv) > 1e-3) { const R2 = R * (1 + Math.abs(lv)); for (let y = Math.max(0, Math.ceil(cy - R2)), y1 = Math.min(h - 1, Math.floor(cy + R2)); y <= y1; y++) { const dy = y - cy; let x = Math.max(0, Math.ceil(cx - R2)); const x1 = Math.min(w - 1, Math.floor(cx + R2));
+      for (let i = 4 * (y * w + x) + 3; x <= x1; x++, i += 4) { if (d[i] >= top) continue; const dx = x - cx, p = dx * vx + dy * vy, r = (Math.sqrt(p * p + v1 * (dx * dx + dy * dy)) - p) / v1; if (r > R) continue; let v = airLut[(r * BIN + 0.5) | 0];
+        if (n1) { v *= Math.max(0, Math.min(1, 0.5 + ((x - n1.px) * n1.tx + (y - n1.py) * n1.ty) / (2 * n1.r))); if (n2) v *= Math.max(0, Math.min(1, 0.5 + ((x - n2.px) * n2.tx + (y - n2.py) * n2.ty) / (2 * n2.r))); }
+        if (v > d[i]) d[i] = v; } } continue; }
+    for (let y = Math.max(0, Math.ceil(cy - R)), y1 = Math.min(h - 1, Math.floor(cy + R)); y <= y1; y++) { const dy = y - cy, sx = Math.sqrt(Math.max(0, R * R - dy * dy)); let x = Math.max(0, Math.ceil(cx - sx)); const x1 = Math.min(w - 1, Math.floor(cx + sx));
+      for (let i = 4 * (y * w + x) + 3; x <= x1; x++, i += 4) { if (d[i] >= top) continue; const dx = x - cx; let v = airLut[(Math.sqrt(dx * dx + dy * dy) * BIN + 0.5) | 0];
+        if (n1) { v *= Math.max(0, Math.min(1, 0.5 + ((x - n1.px) * n1.tx + (y - n1.py) * n1.ty) / (2 * n1.r))); if (n2) v *= Math.max(0, Math.min(1, 0.5 + ((x - n2.px) * n2.tx + (y - n2.py) * n2.ty) / (2 * n2.r))); }
+        if (v > d[i]) d[i] = v; } } }
+  // the spots where the pen rested (round shapes, one inside the other) come on top
+  const S = Q.spots.map(({ fill: P, alpha }) => { let x = 0, y = 0, r = 0; for (let i = 0; i < P.length; i += 2) { x += P[i]; y += P[i + 1]; } x *= 2 / P.length; y *= 2 / P.length; for (let i = 0; i < P.length; i += 2) r = Math.max(r, Math.hypot(P[i] - x, P[i + 1] - y)); return [A[0] * x + A[2] * y + e - 0.5, A[1] * x + A[3] * y + f - 0.5, r * q, (alpha ?? 1) * 255]; });
+  for (let a = 0; a < S.length;) { const [cx, cy] = S[a]; let z = a, R = 0; while (z < S.length && Math.hypot(S[z][0] - cx, S[z][1] - cy) < 0.25) R = Math.max(R, S[z++][2]); R = Math.min(500, R + 0.5); const nb = Math.ceil(R * BIN) + 2; airLut.fill(0, 0, nb + 1); for (; a < z; a++) add(S[a][2], S[a][3], nb); all(nb);
+    for (let y = Math.max(0, Math.ceil(cy - R)), y1 = Math.min(h - 1, Math.floor(cy + R)); y <= y1; y++) { const dy = y - cy, sx = Math.sqrt(Math.max(0, R * R - dy * dy)); let x = Math.max(0, Math.ceil(cx - sx)); const x1 = Math.min(w - 1, Math.floor(cx + sx)); for (let i = 4 * (y * w + x) + 3; x <= x1; x++, i += 4) { const dx = x - cx; d[i] = d[i] + airLut[(Math.sqrt(dx * dx + dy * dy) * BIN + 0.5) | 0]; } } }
+}
+function airDiscPaint(c, s, g, k) { const Q = g.disc, T = c.getTransform(), st = (s.un.st ||= Math.max(1, k * Math.max(0.1, Q.lo) / FLD_PX)), A = [T.a / st, T.b / st, T.c / st, T.d / st]; let r = Q.H.length ? Math.max(...Q.H[0]) * (Q.V ? 1.45 : 1) * k / st : 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < Q.n; i++) { const x = A[0] * Q.X[i] + A[2] * Q.Y[i], y = A[1] * Q.X[i] + A[3] * Q.Y[i]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (Q.spots.length) r = Math.max(r, ...Q.spots.map((p) => Math.hypot(p.fill[0] - p.fill[p.fill.length >> 2 << 1], p.fill[1] - p.fill[(p.fill.length >> 2 << 1) + 1]) * 0.6 * k / st));
+  const X = Math.floor(x0 - r) - 2, Y = Math.floor(y0 - r) - 2; return airMerge(c, s, g, k, T, st, A, X, Y, Math.ceil(x1 + r) + 2 - X, Math.ceil(y1 + r) + 2 - Y); }
 function airPaint(c, s, g, grp, ng) { // an airbrush stroke onto c (ng: smooth, without its grain)
   const T = c.getTransform(), k = Math.hypot(T.a, T.b) || 1;
+  if (g.disc) { airDiscPaint(c, s, g, k); return; }
   if (s.secF) { if (airSmall(c, s, g, k)) return; c.save(); airPieces(c, s, g, k); c.restore(); return; } // a stretch of the stroke in progress: the bare field, the grain comes when it is laid on (airLay)
   const bb = strokeRasterBox(g); if (!bb) return; const dev = (v) => { let a = Infinity, b = Infinity, e = -Infinity, d = -Infinity; for (const [x, y] of [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]]) { const X = T.a * x + T.c * y + T.e, Y = T.b * x + T.d * y + T.f; if (X < a) a = X; if (X > e) e = X; if (Y < b) b = Y; if (Y > d) d = Y; } return [a, b, e, d]; };
   const D = dev(bb), V = s.vis ? dev(s.vis) : D, x0 = Math.max(0, Math.floor(Math.max(D[0], V[0])) - 2), y0 = Math.max(0, Math.floor(Math.max(D[1], V[1])) - 2), w = Math.min(c.canvas.width, Math.ceil(Math.min(D[2], V[2])) + 2) - x0, h = Math.min(c.canvas.height, Math.ceil(Math.min(D[3], V[3])) + 2) - y0;
@@ -2630,42 +2682,55 @@ function airAcc(a, base, R, S) {
   const rectOf = (s0, s1, Ms = M) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
     return worldRectDev(box, pad, R, Ms); };
-  const paint1 = (t, s0, s1, noEnd, tS, tE, G) => { worldXf(t, R); if (G && G.at) { const T = t.getTransform(); t.setTransform(T.a, T.b, T.c, T.d, T.e - G.at.x, T.f - G.at.y); } for (const [i, mm] of G ? G.ids : M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
+  const paint1 = (t, s0, s1, noEnd, tS, tE, G, un, unSave) => { worldXf(t, R); if (G && G.at) { const T = t.getTransform(); t.setTransform(T.a, T.b, T.c, T.d, T.e - G.at.x, T.f - G.at.y); } for (const [i, mm] of G ? G.ids : M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, un, unSave, uk: i, unDisc: !!un, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
-  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab - 0.5 * w) A.turns.push(pos); /* (kept once the stroke round it no longer moves: judged earlier, a round bend could pass for a turn — a dark blob, gone on lift) */ } }
+  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < (q <= A.s0 ? 1.2 : 0.6) * w)) continue; turns.push(pos); } } /* (looked for anew each frame, those behind the last joint are kept: judged early, a round bend could pass for a turn — a dark blob, gone on lift) */
   turns.sort((x, y) => x - y);
   for (let i = turns.length - 1; i >= 0; i--) if (Math.abs(sT - turns[i]) < 0.8 * w) sT = turns[i] - 0.8 * w; // no joint right beside a turn (its sides swing round there: a wedge): the stretch ends well before it, or waits until the pen is well past it
-  // no joint inside a tight bend either: both stretches would paint where their edges cross (a dark wedge, gone on lift).
-  // Back to the last place that is clear of the stroke 3 widths before and after it — or wait for one, up to 7 widths
-  // (big on the screen, or with many symmetry copies: less, the part drawn again every frame would get slow)
-  if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { const lim = A.s0 + Math.max(0.5 * w, 6 / view.s), Fj = steadyNormals(secFrame(P, Math.max(h, 0.06 * w), Math.max(0, lim - 3 * w), L, false), 0.3 * w), hj = 0.62 * w, dj = Fj.Ls / Math.max(1, Fj.n - 1), u0 = Fj.U[0] * L, reach = Math.ceil(3 * w / dj);
-    const cross = (i, j) => { const ax = Fj.NX[i], ay = Fj.NY[i], bx = Fj.NX[j], by = Fj.NY[j], d = ax * by - ay * bx; if (Math.abs(d) < 1e-6) return false; const ex = Fj.X[j] - Fj.X[i], ey = Fj.Y[j] - Fj.Y[i]; return Math.abs((ex * by - ey * bx) / d) < hj && Math.abs((ex * ay - ey * ax) / d) < hj; };
-    const clear = (i) => { for (let j = Math.max(0, i - reach), e = Math.min(Fj.n - 1, i + reach); j <= e; j += 2) if (Math.abs(j - i) > 1 && cross(i, j)) return false; return true; };
-    const at = (q) => Math.max(0, Math.min(Fj.n - 1, Math.round((q - u0) / dj))), ok = (q) => !turns.some((z) => Math.abs(q - z) < 0.8 * w) && clear(at(q)) && clear(at(q - AIR_JOIN * w)) && clear(at(q + AIR_JOIN * w));
-    let q = sT; while (q >= lim && !ok(q)) q -= 0.12 * w; if (q >= lim) sT = q; else if (L - A.s0 < Math.max(M.length > 1 ? 0 : 2.5, Math.min(7, 360 / (w * view.s * (M.length === 2 ? Math.max(1, Math.min(2, w * view.s / 60)) : M.length)))) * w) sT = A.s0; }
-  // and where a pass lies beside or over an earlier one of the same stretch (a U-turn, a coil): cut as the finished stroke
-  // is, or the two counted as one there (a pale gap between them while drawing)
-  const marks = turns.map((q) => [q, true]);
-  if (L - A.s0 > 3 * w) { const Fo = secFrame(P, h, A.s0, L, false), dk = Fo.Ls / Math.max(1, Fo.n - 1), have = turns.filter((q) => q > A.s0).map((q) => Math.round((q - A.s0) / dk));
-    for (const k of overlapBreaks({ ...Fo, L: Fo.Ls }, w, 1.1 * w, have)) { const q = A.s0 + k * dk; if (!have.includes(k) && q > A.s0 + 0.6 * w && q < L - 0.6 * w && Math.abs(q - sT) > 0.6 * w) marks.push([q, false]); } }
+  // where a pass lies beside or over an earlier one (a U-turn, a coil): cut as the finished stroke is (reversalLegs), or the
+  // two counted as one there (a pale gap between them while drawing). Looked for from the last such place or joint on (A.o)
+  const sMax = sT, marks = turns.map((q) => [q, true]), o0 = A.o ?? 0;
+  if (L - o0 > 3 * w) { const Fo = secFrame(P, h, o0, L, false), dk = Fo.Ls / Math.max(1, Fo.n - 1), have = turns.filter((q) => q > o0).map((q) => Math.round((q - o0) / dk));
+    for (const k of overlapBreaks({ ...Fo, L: Fo.Ls }, w, 1.1 * w, have, 0)) { const q = o0 + k * dk; if (!have.includes(k) && q > A.s0 + 0.6 * w && q < L - 0.6 * w) marks.push([q, false]); } }
   marks.sort((x, y) => x[0] - y[0]);
   // a cut counts only between passes that go somewhere (as reversalLegs: the finished stroke is not cut at the others)
-  const cuts = []; { const ext = (a, b) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let i = 0; i < m; i++) { if (c[i] < a) continue; if (c[i] > b) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return x1 - x0 > 0 || y1 - y0 > 0 ? Math.hypot(x1 - x0, y1 - y0) : 0; };
-    let a = 0; for (let i = 0; i < marks.length; i++) { const q = marks[i][0]; if (ext(a, q) < 0.5 * w || ext(q, i + 1 < marks.length ? marks[i + 1][0] : L) < 0.5 * w) continue; cuts.push(marks[i]); a = q; } }
-  const paint = (t, s0, s1, noEnd, G) => { let a = s0, tS = A.tS; for (const [q, turn] of cuts) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, tS, turn, G); a = q; tS = turn; } paint1(t, a, s1, noEnd, tS, false, G); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
+  // open: from there on a place may still become a cut
+  const cutsOf = (marks) => { const out = []; let a = A.l0 ?? 0, open = Infinity; const ext = (a, b) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let i = 0; i < m; i++) { if (c[i] < a) continue; if (c[i] > b) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return x1 - x0 > 0 || y1 - y0 > 0 ? Math.hypot(x1 - x0, y1 - y0) : 0; };
+    for (let i = 0; i < marks.length; i++) { const q = marks[i][0], nx = i + 1 < marks.length ? marks[i + 1][0] : L; if (!marks[i][1] && L < 4 * w) { open = Math.min(open, q); continue; } /* (the finished stroke has none yet) */ if (ext(a, q) < 0.5 * w) continue; if (ext(q, nx) < 0.5 * w) { if (nx > sMax) open = Math.min(open, q); continue; } out.push(marks[i]); a = q; } return { out, open }; };
+  // no joint inside a tight bend either: both stretches would paint where their edges cross (a dark wedge, gone on lift).
+  // Back to the last place that is clear of the stroke 3 widths before and after it — or wait for one, up to 7 widths
+  // (big on the screen, or with many symmetry copies: less, the part drawn again every frame would get slow). None (small
+  // circles): at the last cut the finished stroke has there too, or else the stretch is merged into the pass so far (A.un)
+  let cut = null, merge = false;
+  if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { const lim = A.s0 + Math.max(0.5 * w, 6 / view.s), Fj = steadyNormals(secFrame(P, Math.max(h, 0.06 * w), Math.max(0, lim - 3 * w), L, false), 0.3 * w), hj = (AF_OFF || A.noUn ? 0.62 : 0.74) * w, dj = Fj.Ls / Math.max(1, Fj.n - 1), u0 = Fj.U[0] * L, reach = Math.ceil(3 * w / dj);
+    const cross = (i, j) => { const ax = Fj.NX[i], ay = Fj.NY[i], bx = Fj.NX[j], by = Fj.NY[j], d = ax * by - ay * bx; if (Math.abs(d) < 1e-6) return false; const ex = Fj.X[j] - Fj.X[i], ey = Fj.Y[j] - Fj.Y[i]; return Math.abs((ex * by - ey * bx) / d) < hj && Math.abs((ex * ay - ey * ax) / d) < hj; };
+    const clear = (i) => { for (let j = Math.max(0, i - reach), e = Math.min(Fj.n - 1, i + reach); j <= e; j += 2) if (Math.abs(j - i) > 1 && cross(i, j)) return false; return true; };
+    const at = (q) => Math.max(0, Math.min(Fj.n - 1, Math.round((q - u0) / dj))), ok = (q) => !turns.some((z) => Math.abs(q - z) < 0.8 * w) && [0, -1, 1, -0.5, 0.5, -0.75, 0.75, -0.25, 0.25].every((e) => clear(at(q + e * AIR_JOIN * w)));
+    let q = sT; while (q >= lim && !ok(q)) q -= 0.12 * w; if (q >= lim) sT = q;
+    else if (L - A.s0 < Math.max(M.length > 1 ? 0 : 2.5, Math.min(7, 360 / (w * view.s * (M.length === 2 ? Math.max(1, Math.min(2, w * view.s / 60)) : M.length)))) * w) sT = A.s0;
+    else if (!AF_OFF && !lb.nf && !lb.sp && !A.noUn) { const K = cutsOf(marks); for (const v of K.out) if (v[0] >= lim && v[0] <= sMax) cut = v;
+      if (cut) sT = cut[0]; else { sT = Math.min(sT, K.open - 0.6 * w, L - 2.15 * w); /* (a cut shows up 1.5 widths behind the pen) */ if (sT < lim) sT = A.s0; else if (A.un && A.un.big) cut = [sT, false]; else merge = true; } } }
+  const cuts = cutsOf(marks.filter(([q, turn]) => turn || q === (cut && cut[0]) || Math.abs(q - sT) > 0.6 * w)).out;
+  const paint = (t, s0, s1, noEnd, G, tZ = false) => { let a = s0, tS = A.tS, un = null; if (A.un) { un = A.un; a = Math.max(A.uS, s0 - 0.6 * w); tS = a > A.uS || A.uT; } // (merged: from a little before, with a round end – it lies on the pass so far)
+    for (const [q, turn] of cuts) if (q > s0 + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, tS, turn, G, un); a = q; tS = turn; un = A.un && { st: A.un.st, m: new Map() }; } paint1(t, a, s1, noEnd, tS, tZ, G, un); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
   let D = first ? [0, 0, R.w, R.h] : A.rect, laid = null;
-  if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
-    laid = [A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(A.s0, sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }); p.c.restore(); });
-    else { const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); }
-    D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
-  const rt = rectOf(A.s0, L); D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
+  if (merge) { // the pass so far, with this stretch merged in: kept aside until it can be joined on
+    if (!A.un) { A.un = { st: 0, m: new Map() }; A.uS = A.s0; A.uT = A.tS; } const a0 = Math.max(A.uS, A.s0 - 0.6 * w), t = A.bs; t.save(); paint1(t, a0, sT, true, a0 > A.uS || A.uT, true, null, A.un, true); t.restore();
+    if (A.un.m.size < M.length) { A.un = null; A.noUn = true; } else { for (const b of A.un.m.values()) if (b.W * b.H > 3e5) A.un.big = true; A.turns = turns.filter((q) => q <= sT); for (const [q] of marks) if (q <= sT) A.o = q; A.o = Math.max(A.o ?? 0, sT - 6 * w); A.s0 = sT; A.tS = false; } }
+  else if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
+    const tZ = !!(cut && cut[1]); laid = [A.un ? A.uS : A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(laid[0], sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }, tZ); p.c.restore(); });
+    else { const t = A.bs; t.save(); paint(t, A.s0, sT, true, undefined, tZ); t.restore(); }
+    D = rectUnion(D, rectOf(laid[0], sT)); for (const [q] of cuts) if (q < sT) A.l0 = q; if (cut) A.l0 = sT; A.turns = turns.filter((q) => q <= sT); A.s0 = A.o = sT; A.tS = tZ; if (cut && A.un) { A.un = { st: A.un.st, m: new Map() }; A.uS = sT; A.uT = tZ; } else A.un = null; } /* (cut in a tight place: the next pass starts there, painted the same way) */
+  const sR = A.un ? Math.max(A.uS, A.s0 - 0.6 * w) : A.s0, rt = rectOf(sR, L); /* (what changes from frame to frame) */ D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
   D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
   const grain = AF_OFF ? null : { gr: lb.gr === true ? 0.45 : +lb.gr || 0, q: airTone(lb).q, op: lb.op, color: ps.color }, sd0 = (ps.seed ?? ps.id) | 0;
+  // a pass merged so far (A.un) is on none of the copies' pictures yet: it belongs to their tips wherever something is drawn again
+  const withUn = (tips, Q, full) => { if (A.un) M.forEach((mm, i) => { const u = rectCut(rectOf(A.uS, L, [mm]), full); tips[i] = u && Q.reduce((e, q) => { const z = rectCut(u, q); return z ? rectUnion(e, z) : e; }, null); }); };
   if (GR && grain) { // as below, but the pictures hold the bare field: airFin keeps them with their grain and colour, only the tips get theirs anew each frame
-    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(A.s0, L, [mm]), full)), was = A.tips || []; A.tips = tips;
-    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean);
+    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(sR, L, [mm]), full)), was = A.tips || []; A.tips = tips.slice();
+    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean); withUn(tips, Q, full);
     const join = (Q) => { for (let i = 0; i < Q.length; i++) for (let j = i + 1; j < Q.length; j++) if (rectCut(Q[i], Q[j])) { Q[i] = rectUnion(Q[i], Q[j]); Q.splice(j, 1); i = -1; break; } return Q; };
     const box = (c, q) => c.rect(q[0], q[1], q[2] - q[0], q[3] - q[1]), mode = glaze ? "multiply" : "source-over"; worldXf(a, R); const T = a.getTransform(); screenXf(a);
     // making grain has a fixed price, however small the part: so all parts go side by side on one sheet, and get it in one go
@@ -2684,8 +2749,8 @@ function airAcc(a, base, R, S) {
         for (const q of E) a.drawImage(o, q.X, q.Y, q.w, q.h, q.r[0], q.r[1], q.w, q.h); });
       a.restore(); } }
   else if (GR) { // only where the copies' tips are or were (everywhere else the picture stands): there the drawing below, then each picture in turn with its copies' tips
-    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(A.s0, L, [mm]), full)), was = A.tips || []; A.tips = tips;
-    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean);
+    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(sR, L, [mm]), full)), was = A.tips || []; A.tips = tips.slice();
+    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean); withUn(tips, Q, full);
     const box = (c, q) => c.rect(q[0], q[1], q[2] - q[0], q[3] - q[1]);
     if (Q.length) { a.save(); screenXf(a); a.beginPath(); for (const q of Q) box(a, q); a.clip(); const d = Q.reduce(rectUnion); airLay(a, base, null, d);
       GR.forEach((ids, g) => { const p = airPics[g], near = ids.filter(([i]) => tips[i]), e = near.reduce((q, [i]) => rectUnion(q, tips[i]), null);
