@@ -1680,6 +1680,23 @@ function pieceIn(p, r) { // does the piece's box meet the world rect r?
 // normally): those come out the same drawn as one picture. Big pictures (> 2.5 M px) are drawn directly; all
 // pictures together stay under STROKE_RASTER_MAX pixels (least recently used go first).
 const strokeRaster = new Map(), STROKE_RASTER_MAX = 8e6; let strokeRasterPx = 0, rasterFrame = 0, strokeRasterK = 0, strokeRasterZoomT = 0;
+// After a zoom every kept picture is at the wrong size. Making them all again in one frame froze the app for as long
+// as that takes (with dozens of airbrush strokes: seconds on an iPad), and while the view was still moving the ones
+// more than 2.5× off were made again in every whole frame. Now: while the view moves a picture of any size is scaled;
+// once it rests, a frame makes only a few new ones (RASTER_SLICE: until that many ms or pixels are spent), draws the
+// rest scaled as they are, and asks for another frame — the strokes sharpen over a few frames and the app stays
+// responsive (a new pan, zoom or stroke starts at once). Only on screen (drawNow); anything else draws them all.
+const RASTER_SLICE = { ms: 10, px: 4e6 }; let rasterSlice = null, rasterMoreT = 0; /* rasterSlice: { ms, px, n } spent in this frame, or null: no limit */
+let rasterStaleF = -1; /* the frame (rasterFrame) that last drew a kept picture scaled: pictures of the layers made from it (snap) are not built on */
+// Strokes painted from scratch in such a frame — no picture that can be scaled (zooming out from close up, where only
+// a part was kept), or no room for one — are airbrushed without their grain (rasterNG: about half the work, the same
+// tone): as a stand-in picture (e.ng) that takes its turn to be made again with grain, or, with no room, straight onto
+// the screen; then one unhurried frame (rasterFinal, 0.35 s after the last such frame) paints those with their grain.
+// Only between a move of the view and that frame (rasterWait): any other redraw — an undo, a layer switched off —
+// paints such strokes with their grain at once, as before, so the grain never blinks off while the view is still.
+let rasterDirectNG = false, rasterFinal = false, rasterFinalT = 0, rasterWait = false;
+const rasterFinalLater = () => { clearTimeout(rasterFinalT); rasterFinalT = setTimeout(() => { rasterFinalT = 0; rasterFinal = true; draw(); }, 350); };
+const rasterMore = () => { if (!rasterMoreT) rasterMoreT = setTimeout(() => { rasterMoreT = 0; draw(); }, 0); };
 const outlineIds = new WeakMap(); let outlineUid = 0;
 const outlineId = (o) => { let i = outlineIds.get(o); if (i == null) outlineIds.set(o, (i = ++outlineUid)); return i; };
 function strokeRasterOK(g) {
@@ -1694,6 +1711,7 @@ function strokeRasterBox(g) {
   return g._rbb;
 }
 function drawStrokeRaster(c, s, b, cp, wr, g, grp = 0, op = null) { // → true when drawn from (or into) its picture (grp: drawn as in a group; op: laid on with this blend instead of the stroke's)
+  rasterDirectNG = false;
   if (c.canvas.width !== cv.width || c.canvas.height !== cv.height) { BENCH.why = `target ${c.canvas.width}×${c.canvas.height} ≠ ${cv.width}×${cv.height}`; return false; } // on screen only (exports draw directly)
   const T = c.getTransform(), k = Math.hypot(T.a, T.b); if (!(k > 0)) { BENCH.why = "scale 0"; return false; }
   const bb0 = strokeRasterBox(g); if (!bb0) { BENCH.why = "no box"; return false; }
@@ -1708,20 +1726,34 @@ function drawStrokeRaster(c, s, b, cp, wr, g, grp = 0, op = null) { // → true 
   const sig = (grp || 0) + "|" + s.color + "|" + (g.parts.some((p) => p.color === "paper") ? paperColor() : "") + "|" + (paperReact() ? paperTex.kind : "") + "|" + (wr ? [wr.others, wr.earlier, wr.pEarlier].map((A) => (A || []).map(outlineId).join(",")).join("/") : "");
   let e = strokeRaster.get(g); const zooming = now - strokeRasterZoomT < 300 || isPanning();
   const holds = !e || !e.bb || (part ? part[0] >= e.bb[0] && part[1] >= e.bb[1] && part[2] <= e.bb[2] && part[3] <= e.bb[3] : e.bb === bb0); // (a kept part still covers what is on screen)
-  if (!(e && e.sig === sig && holds && (Math.abs(e.k / k - 1) < 1e-3 || (zooming && e.k / k > 0.4 && e.k / k < 2.5)))) {
+  const usable = !!e && e.sig === sig && holds && e.k / k > 0.05 && e.k / k < 20, fresh = usable && !e.ng && Math.abs(e.k / k - 1) < 1e-3; // usable: the stroke as it is, at another zoom (or without its grain)
+  const spent = rasterSlice && rasterSlice.n > 0 && (rasterSlice.ms >= RASTER_SLICE.ms || rasterSlice.px >= RASTER_SLICE.px); // this frame has made its share of new pictures
+  if (usable && !fresh && !zooming && spent) rasterMore(); // (drawn scaled now, made again in a coming frame)
+  const air = !!b && b.kind === "airbrush", quick = !!rasterSlice && (zooming || spent); // quick: no time for this stroke in this frame
+  if (!(fresh || (usable && quick))) { const tMk = rasterSlice ? performance.now() : 0;
     // room for it: pictures not used in this frame are let go, oldest first; if that is not enough (zoomed in, many big
     // strokes on screen), this one is drawn directly — letting go of ones just used would only make them all again each frame
-    const MAXPX = Math.max(STROKE_RASTER_MAX, 3 * cv.width * cv.height); // (about three screens' worth: a large screen zoomed in needs more)
-    if (e) { strokeRaster.delete(g); strokeRasterPx -= e.px; e = null; }
-    for (const [kk, v] of strokeRaster) { if (strokeRasterPx + W * H <= MAXPX) break; if (v.f === rasterFrame) continue; strokeRaster.delete(kk); strokeRasterPx -= v.px; }
-    if (strokeRasterPx + W * H > MAXPX) { BENCH.why = "no room"; return false; }
-    const cvs = document.createElement("canvas"); cvs.width = W; cvs.height = H; const oc = cvs.getContext("2d");
-    // unturned view: the picture's pixels on the screen's (device = k·world + e), so until the view moves it is copied 1:1
-    const al = Math.abs(T.b) < 1e-9 && Math.abs(T.c) < 1e-9, D0 = al ? Math.floor(bb[0] * k + T.e) - 2 : 0, D1 = al ? Math.floor(bb[1] * k + T.f) - 2 : 0;
-    if (al) oc.setTransform(k, 0, 0, k, T.e - D0, T.f - D1); else oc.setTransform(k, 0, 0, k, 2 - bb[0] * k, 2 - bb[1] * k);
-    drawBrushStrokeNow(oc, s, b, cp, wr, grp, g);
-    e = { k, sig, bb, cv: cvs, px: W * H, x: al ? (D0 - T.e) / k : bb[0] - 2 / k, y: al ? (D1 - T.f) / k : bb[1] - 2 / k, w: W / k, h: H / k }; strokeRasterPx += e.px;
+    const MAXPX = Math.max(STROKE_RASTER_MAX, 6 * cv.width * cv.height); // (about six screens' worth — it was three: with some forty wide airbrush strokes on screen the rest were painted from scratch in every redraw)
+    const room = (px) => { const own = e ? e.px : 0; for (const [kk, v] of strokeRaster) { if (strokeRasterPx - own + px <= MAXPX) break; if (v.f === rasterFrame || v === e) continue; strokeRaster.delete(kk); strokeRasterPx -= v.px; } return strokeRasterPx - own + px <= MAXPX; };
+    // the airbrush's stand-in (ng): without grain, so soft all over, at a quarter of the size — a sixteenth of the pixels
+    // and little work. Made when there is no time for the stroke in this frame, or no room for its picture
+    let ng = quick && air, keep = false;
+    if (!ng && !room(W * H)) { BENCH.why = "no room";
+      if (rasterSlice && air && rasterWait) { ng = true; rasterFinalLater(); if (usable && e.ng) keep = true; } // on screen: the stand-in now, the stroke itself in the unhurried frame
+      else { if (e && !e.ng) { strokeRaster.delete(g); strokeRasterPx -= e.px; } return false; } } // (drawn by the caller)
+    if (!keep) { const q = ng ? 0.25 : 1, Wq = ng ? Math.ceil(W * q) + 2 : W, Hq = ng ? Math.ceil(H * q) + 2 : H;
+      if (ng && !room(Wq * Hq)) { rasterDirectNG = true; rasterStaleF = rasterFrame; rasterFinalLater(); return false; } // (not even that: drawn by the caller, without grain for now)
+      if (e) { strokeRaster.delete(g); strokeRasterPx -= e.px; e = null; }
+      const cvs = document.createElement("canvas"); cvs.width = Wq; cvs.height = Hq; const oc = cvs.getContext("2d");
+      // unturned view: the picture's pixels on the screen's (device = k·world + e), so until the view moves it is copied 1:1
+      const al = !ng && Math.abs(T.b) < 1e-9 && Math.abs(T.c) < 1e-9, D0 = al ? Math.floor(bb[0] * k + T.e) - 2 : 0, D1 = al ? Math.floor(bb[1] * k + T.f) - 2 : 0;
+      if (al) oc.setTransform(k, 0, 0, k, T.e - D0, T.f - D1); else oc.setTransform(k * q, 0, 0, k * q, (2 - bb[0] * k) * q, (2 - bb[1] * k) * q);
+      rasterNG = ng; try { drawBrushStrokeNow(oc, s, b, cp, wr, grp, g); } finally { rasterNG = false; }
+      if (ng && quick && !zooming) rasterMore(); // (its turn comes in a later frame)
+      e = { k, sig, bb, ng, cv: cvs, px: Wq * Hq, x: al ? (D0 - T.e) / k : bb[0] - 2 / k, y: al ? (D1 - T.f) / k : bb[1] - 2 / k, w: Wq / (k * q), h: Hq / (k * q) }; strokeRasterPx += e.px;
+      if (rasterSlice && !ng) { rasterSlice.ms += performance.now() - tMk; rasterSlice.px += e.px; rasterSlice.n++; } }
   }
+  if (e.ng || Math.abs(e.k / k - 1) >= 1e-3) rasterStaleF = rasterFrame;
   e.f = rasterFrame; strokeRaster.delete(g); strokeRaster.set(g, e); // most recently used last
   c.save(); if (!op) c.globalAlpha = 1; c.globalCompositeOperation = op || g.comp || "source-over"; c.drawImage(e.cv, e.x, e.y, e.w, e.h); c.restore();
   return true;
@@ -1731,19 +1763,49 @@ function drawBrushStroke(c, s, b, cp, wr, grp) { // grp: drawn into a wet marker
   if (!grp && !s.vis && strokeRasterOK(g) && drawStrokeRaster(c, s, b, cp, wr, g)) { BENCH.hit++; return; }
   BENCH.miss++; if (!BENCH.why) BENCH.why = `grp ${!!grp} vis ${!!s.vis} ok ${strokeRasterOK(g)} comp ${g.comp || "-"} ${[...new Set(g.parts.map((q) => q.comp).filter(Boolean))].join(",")}`; drawBrushStrokeNow(c, s, b, cp, wr, grp, g);
 }
+// Faint layers with long outlines (the airbrush: each of its ~40 layers a ribbon of several thousand points, one every
+// 1.5 units along the stroke): filling such a shape costs by its points, in Safari's engine most of what a finished
+// airbrush stroke takes to paint. So a finished airbrush stroke's faint pieces (≤ 10 % opacity) are filled through a thinned
+// outline: points left out where the edge stays within a tenth of a device pixel (Douglas–Peucker) — a fifth of the
+// points, the same picture (an edge that faint, moved that little, changes no pixel by more than a few 255ths). Kept
+// per piece for the zoom it was made at; made again when zoomed in past it. Address ?slim=0: the full outlines
+var SLIM_OFF = /[?&]slim=0\b/.test(location.search);
+function simplifyRing(P, tol) { // P: [x, y, …] → the same ring with fewer points, none further than tol from the original edge
+  const n = P.length >> 1; if (n < 8) return P;
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1; const t2 = tol * tol, st = [0, n - 1];
+  while (st.length) { const b = st.pop(), a = st.pop(); if (b - a < 2) continue;
+    const ax = P[2 * a], ay = P[2 * a + 1], dx = P[2 * b] - ax, dy = P[2 * b + 1] - ay, l2 = dx * dx + dy * dy; let m = -1, md = t2;
+    for (let i = a + 1; i < b; i++) { const px = P[2 * i] - ax, py = P[2 * i + 1] - ay; let d;
+      if (l2 < 1e-18) d = px * px + py * py; else { const t = (px * dx + py * dy) / l2; if (t <= 0) d = px * px + py * py; else if (t >= 1) { const qx = px - dx, qy = py - dy; d = qx * qx + qy * qy; } else { const cr = px * dy - py * dx; d = cr * cr / l2; } }
+      if (d > md) { md = d; m = i; } }
+    if (m >= 0) { keep[m] = 1; st.push(a, m, m, b); } }
+  const out = []; for (let i = 0; i < n; i++) if (keep[i]) out.push(P[2 * i], P[2 * i + 1]); return out;
+}
+const slimOK = (p) => !SLIM_OFF && p.fill && p.fill.length >= 240 && (p.alpha ?? 1) <= 0.1;
+function slimPath(p, k) { if (!(p.sk >= 0.6 * k)) { p.sk = k; p.spath = polyPath(simplifyRing(p.fill, 0.1 / k)); } return p.spath; } /* k: device pixels per unit */
+function roughPath(p, k) { if (!(p.qk >= 0.6 * k && p.qk <= 3 * k)) { p.qk = k; p.qpath = polyPath(simplifyRing(p.fill, 0.4 / k)); } return p.qpath; } /* for the grain-free stand-in (a small soft picture, scaled up): fewer points still */
+// Grain-free stand-in (rasterNG, set by drawStrokeRaster / drawWetGroup while the view moves, and for strokes waiting
+// their turn after it rests): the airbrush's grain layers ("mist": its outer layers laid as fine dots) are filled flat
+// at the dots' mean coverage (mistCov) instead — the same tone, smooth — which lets them join the soft layers at the lower
+// resolution (loPaint). About a third of the work; the grain comes back when the stroke is painted again.
+const mistCovs = new Map(); /* colour → the dot texture's mean coverage, measured from its tile (about 0.26) */
+function mistCov(c, col) { let v = mistCovs.get(col); if (v == null) { v = 0.26; try { brushTex(c, "mist", col); const t = texCache.get("mist" + col); if (t) { const d = t.getContext("2d").getImageData(0, 0, t.width, t.height).data; let a = 0; for (let i = 3; i < d.length; i += 4) a += d[i]; v = a / (d.length / 4) / 255; } } catch {} mistCovs.set(col, v); } return v; }
+let rasterNG = false; const isMist = (p) => !!p.tex && p.tex.charCodeAt(0) === 109 && p.tex.startsWith("mist");
 function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
-  c.save();
+  const dng = rasterDirectNG; rasterDirectNG = false; /* (set by drawStrokeRaster for the stroke it had no room for: this one) */
+  const ng = (rasterNG || dng) && !!b && b.kind === "airbrush" && !s.vis && !s.secF;
+  c.save(); const slim = !s.vis && !s.secF && !!b && b.kind === "airbrush"; let kS = 0; const kOf = () => { if (!kS) { const T = c.getTransform(); kS = Math.hypot(T.a, T.b) || 1; } return kS; }; /* (the stroke in progress is built again every frame: thinning its outlines would cost more than it saves) */
   if (g.comp && !grp) c.globalCompositeOperation = g.comp;
   const one = (p, k = 1) => {
-    c.globalAlpha = Math.min(1, (p.alpha ?? 1) * k * (grp || 1)); if (p.comp) c.globalCompositeOperation = p.comp; else if (g.comp && !grp) c.globalCompositeOperation = g.comp; else c.globalCompositeOperation = grp ? "darken" : "source-over"; // in a wet group: darken — the same colour builds coverage without getting darker, different colours mix (yellow over blue: green) // a piece may blend normally inside a multiply stroke (paper-coloured salt, lifts)
+    const flat = ng && isMist(p); c.globalAlpha = Math.min(1, (p.alpha ?? 1) * (flat ? mistCov(c, s.color) : 1) * k * (grp || 1)); if (p.comp) c.globalCompositeOperation = p.comp; else if (g.comp && !grp) c.globalCompositeOperation = g.comp; else c.globalCompositeOperation = grp ? "darken" : "source-over"; // in a wet group: darken — the same colour builds coverage without getting darker, different colours mix (yellow over blue: green) // a piece may blend normally inside a multiply stroke (paper-coloured salt, lifts)
     if (p.segs) { c.strokeStyle = s.color; c.lineWidth = p.width; c.lineCap = "round"; c.setLineDash([]); c.stroke(p.path ||= segsPath(p.segs)); return; }
     const col = p.color === "paper" ? paperColor() : p.color || s.color, clip = g.out && !p.keep; // a piece may have a colour of its own; g.out: areas cut out of the stroke's other pieces
     if (clip) { c.save(); c.clip(g.outPath ||= outPath(g.out), "evenodd"); }
-    if (p.fill || p.fills) { c.fillStyle = p.grain ? grainPattern(c, col) : p.tex ? brushTex(c, p.tex, col) : col; c.fill(p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill)); } // fills: several shapes in one piece (hatch lines)
+    if (p.fill || p.fills) { c.fillStyle = flat ? col : p.grain ? grainPattern(c, col) : p.tex ? brushTex(c, p.tex, col) : col; c.fill(slim && slimOK(p) ? (ng ? roughPath(p, kOf()) : slimPath(p, kOf())) : (p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill))); } // fills: several shapes in one piece (hatch lines)
     else { c.strokeStyle = col; c.lineWidth = p.width; c.lineCap = c.lineJoin = "round"; c.setLineDash(p.dash || []); c.stroke(p.path ||= polyPath(p.line, !!p.closed)); }
     if (clip) c.restore();
   };
-  if (g.loW && !s.secF && !grp && !g.comp && !g.out && !g.clipAll && !g.clips && loPaint(c, s, g, one)) /* (a stretch of the airbrush in progress: full resolution — scaled up, its cut ends would blur into a light seam where two meet) */ { c.restore(); return; }
+  if (g.loW && !s.secF && (!grp || (ng && grp === 1)) && !g.comp && !g.out && !g.clipAll && !g.clips && loPaint(c, s, g, one, ng)) /* (in a group of one — a glazing stroke's own picture — the pieces lay as they do alone; kept at full resolution there except for the grain-free stand-in) */ /* (a stretch of the airbrush in progress: full resolution — scaled up, its cut ends would blur into a light seam where two meet) */ { c.restore(); return; }
   const groups = new Map(), vis = s.vis; // pieces with the same clip rules are drawn under one clip (their order doesn't matter: multiply) // vis: only this part of the world is drawn (the stroke in progress near the pen): pieces wholly outside it are skipped
   for (const p of g.parts) if (!(BENCH.notex && p.tex)) for (const [key, sp, k] of (vis && !pieceIn(p, vis) ? [] : partVariants(g, p, wr))) { if (!sp.length) { one(p, k); continue; } let G = groups.get(key); if (!G) groups.set(key, G = { sp, items: [] }); G.items.push([p, k]); }
   for (const G of groups.values()) { c.save(); applyClips(c, G.sp); for (const [p, k] of G.items) one(p, k); c.restore(); }
@@ -1755,7 +1817,7 @@ function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
 // and spits stay sharp, drawn as usual). It costs a fraction of the pixels (¼ at half size), which is what slows the airbrush
 // on older iPads; the stroke in progress and the finished one are drawn the same way, so nothing changes when the pen lifts.
 const LO_PX = 12; let loCv = null;
-function loPaint(c, s, g, one) { // → false: draw as usual
+function loPaint(c, s, g, one, ng = false) { // → false: draw as usual (ng: the grain layers flat, with the soft ones: see rasterNG)
   if (LO_OFF) return false;
   const T = c.getTransform(), k = Math.hypot(T.a, T.b), st = Math.floor(g.loW * k / LO_PX); if (!(st >= 2)) return false;
   const f = 1 / st; // a whole number of device pixels per picture pixel, on a grid fixed to the canvas: every frame and every part samples the same points
@@ -1771,13 +1833,13 @@ function loPaint(c, s, g, one) { // → false: draw as usual
     if (!loCv || loCv.canvas.width < w || loCv.canvas.height < h) { const e = document.createElement("canvas"); e.width = Math.max(w, loCv ? loCv.canvas.width : 0); e.height = Math.max(h, loCv ? loCv.canvas.height : 0); loCv = e.getContext("2d"); }
     const o = loCv; o.setTransform(1, 0, 0, 1, 0, 0); o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, w + 1, h + 1);
     o.setTransform(T.a * f, T.b * f, T.c * f, T.d * f, (T.e - x0) * f, (T.f - y0) * f); o.fillStyle = s.color;
-    for (const p of items) { o.globalAlpha = Math.min(1, p.alpha ?? 1); o.fill(p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill)); }
+    for (const p of items) { o.globalAlpha = Math.min(1, (p.alpha ?? 1) * (p.tex ? mistCov(c, s.color) : 1)); o.fill(!vis && !s.secF && slimOK(p) ? (ng ? roughPath(p, k * f) : slimPath(p, k * f)) : (p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill))); }
     c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; c.imageSmoothingEnabled = true;
     c.drawImage(o.canvas, 0, 0, (x1 - x0) * f, (y1 - y0) * f, x0, y0, x1 - x0, y1 - y0); c.restore();
   };
   for (const p of g.parts) {
     if (vis && !pieceIn(p, vis)) continue;
-    if (p.lo && (p.fill || p.fills) && !p.color && !p.comp && !p.tex && !p.grain) { pieceIn(p, [-1e12, -1e12, 1e12, 1e12]); run.push(p); continue; }
+    if ((p.lo || (ng && isMist(p))) && (p.fill || p.fills) && !p.color && !p.comp && (!p.tex || ng) && !p.grain) { pieceIn(p, [-1e12, -1e12, 1e12, 1e12]); run.push(p); continue; }
     flush(); one(p);
   }
   flush(); return true;
@@ -2358,6 +2420,7 @@ function drawLayersCached(px, hoverOnly) { // → true when the backdrop and lay
   const vk = snapViewKey(), R = SCREEN(), i = layers.findIndex((L) => L.id === active), ok = i >= 0 && snapLayerOK(layers[i]);
   const above = () => { screenXf(ctx); if (i >= 0 && i < layers.length - 1) renderLayers(ctx, R, false, layers.slice(i + 1)); screenXf(ctx); }; // the layers above (they may multiply: drawn as usual)
   const show = (o) => { screenXf(ctx); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.drawImage(o.canvas, 0, 0); };
+  const fullOf = (b) => (layers.slice(i + 1).some((U) => shown(U)) ? snapCopy("full") : b); /* the finished picture, for hovering: with nothing showing above the active layer it is the picture "below" itself — no whole-screen copy after every stroke */
   const lp = live && (live.kind === "pen" || live.kind === "line") && !maskEdit ? live : null;
   if (lp) {
     if (!ok) { // a layer with a mask, below 100 % opacity or with a blend mode: kept as pictures too — the layers below, the
@@ -2382,10 +2445,10 @@ function drawLayersCached(px, hoverOnly) { // → true when the backdrop and lay
       return true;
     }
     if (!snap || snap.g !== lp || snap.vk !== vk) {
-      const keep = snap && snap.keep && snap.below && snap.vk === vk && snap.act === active && snap.lk === snapLayersKey(); // nothing changed since "below" was made
+      const keep = snap && snap.keep && snap.below && !snap.stale && snap.vk === vk && snap.act === active && snap.lk === snapLayersKey(); // nothing changed since "below" was made (and it was made sharp: see rasterStaleF)
       const st = keep ? { vk, act: snap.act, lk: snap.lk, scs: snap.scs } : snapState(vk);
       if (!keep) { drawBackdrop(px); screenXf(ctx); renderLayers(ctx, R, false, layers.slice(0, i + 1)); screenXf(ctx); snapCopy("below"); }
-      snap = { ...st, g: lp, below: snapPool.below, acc: snapCopy("acc", snapPool.below.canvas), prev: null };
+      snap = { ...st, g: lp, below: snapPool.below, acc: snapCopy("acc", snapPool.below.canvas), prev: null, stale: !keep && rasterStaleF === rasterFrame };
       // the layers above as one picture too, made once per stroke, when they simply lie on top (blend modes need what's under them)
       const up = layers.slice(i + 1), flat = up.every((U) => !U.visible || !U.blend || U.blend === "normal");
       if (flat && up.some((U) => U.visible)) { const va = snapCanvas("vabove"); va.setTransform(1, 0, 0, 1, 0, 0); va.globalAlpha = 1; va.globalCompositeOperation = "source-over"; va.clearRect(0, 0, R.w, R.h); renderLayers(va, R, false, up); screenXf(va); snap.vabove = va; }
@@ -2447,15 +2510,15 @@ function drawLayersCached(px, hoverOnly) { // → true when the backdrop and lay
   }
   if (snap && snap.g && !live) { // the first frame after a Pen / Line stroke: only new strokes on top? then draw just them
     const S = snap; snap = null;
-    const add = S.vk === vk && S.act === active && ok && S.below ? snapAppended(S, i) : null;
-    if (add) { const b = S.below; if (drawAppended(b, add, layers[i], R)) { show(b); above(); snap = { ...snapState(vk), below: b, full: snapCopy("full") }; return true; } }
+    const add = S.vk === vk && S.act === active && ok && S.below && !S.stale ? snapAppended(S, i) : null;
+    if (add) { const b = S.below; if (drawAppended(b, add, layers[i], R)) { show(b); above(); snap = { ...snapState(vk), below: b, full: fullOf(b) }; return true; } }
   }
   if (!live && hoverOnly && snap && snap.full && snap.vk === vk) { show(snap.full); return true; }
   // everything again; without a gesture in progress, keep the pictures for hovering and the next stroke
   drawBackdrop(px); screenXf(ctx);
   if (live || isPanning()) { renderLayers(ctx, R, true); screenXf(ctx); snap = null; return true; }
-  if (ok) { renderLayers(ctx, R, false, layers.slice(0, i + 1)); screenXf(ctx); snapCopy("below"); above(); snap = { ...snapState(vk), below: snapPool.below, full: snapCopy("full") }; }
-  else { renderLayers(ctx, R, false); screenXf(ctx); snap = { ...snapState(vk), full: snapCopy("full") }; }
+  if (ok) { renderLayers(ctx, R, false, layers.slice(0, i + 1)); screenXf(ctx); snapCopy("below"); above(); snap = { ...snapState(vk), below: snapPool.below, full: fullOf(snapPool.below), stale: rasterStaleF === rasterFrame }; }
+  else { renderLayers(ctx, R, false); screenXf(ctx); snap = { ...snapState(vk), full: snapCopy("full"), stale: rasterStaleF === rasterFrame }; }
   return true;
 }
 function draw() {
@@ -2472,8 +2535,14 @@ let navPic = null, navTimer = 0, navLastV = null, navMoved = false, navFullMs = 
 const navOn = () => prefs.fastNav !== false;
 const navKey = () => `${docVer}|${sceneVer}|${undo.length}|${redo.length}|${snapLayersKey()}|${cv.width}|${cv.height}|${paperColor()}|${paperTex ? paperTex.kind + paperTex.k + paperTex.over : ""}|${liteOn()}|${dims.length}|${texts.length}|${active}|${tool}`;
 const viewMat = (v, dpr) => { const k = dpr * v.s, co = Math.cos(v.r || 0), si = Math.sin(v.r || 0); return new DOMMatrix([k * co, k * si, -k * si, k * co, dpr * v.x, dpr * v.y]); };
+// What a whole frame cost: the script's time, or — when the next frame could only start much later — that wait. The
+// browser paints after the script returns (Safari: in another process), so a drawing whose script takes 5 ms can
+// still take 150 ms a frame; measured by the script alone it counted as light and was drawn whole in every frame.
+let navPend = null;
+function navCost() { const p = navPend; if (!p) return; navPend = null; const gap = performance.now() - p.t, d = gap > 34 && gap < 400 ? Math.max(p.d, gap) : p.d; navFullMs = d < navFullMs ? (navFullMs + 3 * d) / 4 : (navFullMs + d) / 2; } /* (quick to learn a drawing is light) */
 function navFrame() { // → true when the moving view was drawn from the kept picture
-  const v = { x: view.x, y: view.y, s: view.s, r: view.r || 0 }, L = navLastV, moved = !!L && (v.x !== L.x || v.y !== L.y || v.s !== L.s || v.r !== L.r); navLastV = v; navMoved = moved;
+  navCost();
+  const v = { x: view.x, y: view.y, s: view.s, r: view.r || 0 }, L = navLastV, moved = !!L && (v.x !== L.x || v.y !== L.y || v.s !== L.s || v.r !== L.r); navLastV = v; navMoved = moved; if (moved) rasterWait = true; /* (see rasterWait) */
   if (!moved || !navOn() || !navPic || live || maskEdit || navPic.key !== navKey()) return false;
   if (navFullMs < 12 || performance.now() - navPic.t > Math.min(600, Math.max(150, 5 * navFullMs))) return false; /* a light drawing: drawn whole every frame (nothing comes into view empty); a heavy one: whole now and then while it moves, so what came into view fills in */
   const dpr = window.devicePixelRatio || 1;
@@ -2525,12 +2594,14 @@ function drawNow() {
   const hoverOnly = !snapDirty; snapDirty = false;
   if (!navFrame()) { // smooth pan & zoom: while the view moves, the last finished picture, moved and scaled (see navFrame)
     const tFull = performance.now();
-    if (!dragLayers() && !shapePreview(px) && !drawLayersCached(px, hoverOnly)) { drawBackdrop(px); screenXf(ctx); renderLayers(ctx, SCREEN(), true); }
+    if (navMoved) { rasterFinal = false; rasterWait = true; } const fin = rasterFinal; rasterFinal = false; /* fin: the unhurried frame after a rest (see rasterFinalLater); a view that moved on has cancelled it */
+    rasterSlice = live || fin ? null : { ms: 0, px: 0, n: 0 }; /* kept stroke pictures: a few new ones a frame (see RASTER_SLICE); all of them under a stroke, which is drawn onto this picture */
+    try { if (!dragLayers() && !shapePreview(px) && !drawLayersCached(px, hoverOnly)) { drawBackdrop(px); screenXf(ctx); renderLayers(ctx, SCREEN(), true); } } finally { rasterSlice = null; if (fin || (!navMoved && rasterStaleF !== rasterFrame)) rasterWait = false; }
     if (dims.length || texts.length) { worldXf(ctx); drawDims(ctx, px, tool === "select" ? (i) => annSel.has("d:" + i) : tool === "dimension" ? ((i) => i === dimSel || dimMulti.has(i)) : -1); drawTexts(ctx, px, tool === "select" ? (i) => annSel.has("t:" + i) : tool === "text" && !textEd ? textSel : -1, textEd ? textEd.i : -1); screenXf(ctx); } // dimensions and text: over the layers, part of the picture
     if (textEd) textEdStyle(); // the editor follows pan / zoom
     if (paperTex && paperTex.over) { worldXf(ctx); const [vx0, vy0, vx1, vy1] = viewBox(SCREEN()); paperTexDraw(ctx, paperRects(vx0, vy0, vx1, vy1), view.s * (window.devicePixelRatio || 1)); } // through the drawing
     navCapture();
-    if (navMoved) { const d = performance.now() - tFull; navFullMs = d < navFullMs ? (navFullMs + 3 * d) / 4 : (navFullMs + d) / 2; } // what a whole frame costs while moving (quick to learn a drawing is light)
+    navPend = navMoved ? { t: tFull, d: performance.now() - tFull } : null; // what a whole frame costs while moving: worked out when the next frame starts (navCost)
   } else if (textEd) textEdStyle();
 
   // Mask editing: red tint where the active layer is hidden (quick-mask style), brush outline.
