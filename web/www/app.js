@@ -1173,7 +1173,7 @@ function brushParts(s, b) {
     // a hand-held airbrush wavers a little in distance: the spray's width and strength drift gently along the stroke
     // (a few per cent, slowly), never mechanically even. Where the trigger opens, paint builds up for a moment before
     // the hand moves (a slightly denser spot); at the end the spray eases off over a short way (not with a flick: that has its own fade)
-    const sd = s.id | 0, dU = (u) => u * L / Math.max(w, 1);
+    const sd = (s.seed ?? s.id) | 0, dU = (u) => u * L / Math.max(w, 1); // (seed: the stroke in progress, the id it will get — the same waver)
     const wav = (u, o) => 1 + 0.06 * noise1(sd + 1200 + o, dU(u) * 0.22) + 0.025 * noise1(sd + 1220 + o, dU(u) * 0.9);
     const trig = (u) => F.closed ? 1 : (1 + 0.22 * (1 - fkS) * Math.exp(-Math.pow(u * L / (0.5 * w), 2))) * (1 - 0.22 * (1 - fkE) * (1 - ease(Math.min(1, (1 - u) * L / (1.2 * w)))));
     // the stroke in progress (s.vis: the part of the world drawn again this frame): everything below is worked out and
@@ -1226,6 +1226,7 @@ function brushParts(s, b) {
       for (let t = 0; ;) { const al = t < t1 ? 2 / 255 : aIn, e = t - Math.log(1 - al), mid = (t + e) / 2; if (mid > t2) break; LY.push([xAt(Math.min(e, t2)), c(xAt(mid) + 0.5), al, false]); t = e; } }
     // the stroke in progress (s.vis: the part of the world drawn again this frame): the layers are built only along the
     // samples near it — the rest of the stroke is already on the screen. Same shapes there as the whole stroke's
+    const byLeg = grE && legs.length && !win ? legs.map(() => []) : null; // even tone: pass after pass, as they were sprayed (and as the stroke in progress lays them) — laid layer after layer over all passes, the rounding to 255 steps added up to a darker scribble
     for (const [j, need, aj, dots] of LY) {
       const hj = new Array(F.n); let any = false;
       if (win) { for (const k of KS) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; }
@@ -1240,9 +1241,10 @@ function brushParts(s, b) {
       if (!any) break; for (let k = 0; k < F.n; k++) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9))); // each layer's edge wanders a hair on its own: no contour lines where the layers end close together
       // the cone: each layer shifted towards where the spray points, the outer (fainter) ones more
       const ex = dots ? { tex: "mist@" + (j % 8) } : {}; // grain: the outer layers as dots (see above)
-      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) { const G = legFrame(F, k0, k1, tS, tE, 0.3 * w), hG = hj.slice(k0, k1 + 1); for (const fill of pieces(G, hG, leanOn(G, hG, k0), legCaps(F, k0, k1, tS, tE))) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
+      if (legs.length) for (const [i, [k0, k1, tS, tE]] of legsAt(F, legs, j, w).entries()) { const G = legFrame(F, k0, k1, tS, tE, 0.3 * w), hG = hj.slice(k0, k1 + 1); for (const fill of pieces(G, hG, leanOn(G, hG, k0), legCaps(F, k0, k1, tS, tE))) (byLeg ? byLeg[i] : parts).push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
       else for (const fill of pieces(F, hj, leanOn(F, hj, 0), capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
     }
+    if (byLeg) for (const q of byLeg) for (const p of q) parts.push(p);
     // overspray: a real airbrush scatters a faint haze of fine droplets beyond the soft edge — a few sparse layers of
     // dots, wider and fainter outwards; held far away (pressure as distance, a light touch) the scatter is wider and denser
     { const far = (u) => (pd ? 1 + 0.9 * (1 - pp(u)) : 1); // (through a stencil it is clipped with the rest)
@@ -2277,13 +2279,17 @@ function renderLayers(c, R, withLive, list = layers, inGroup = false) {
 // Redraws are batched: draw() asks for one at the next screen frame, however many pointer events
 // arrive before it (an Apple Pencil sends up to 240 a second). drawNow() renders at once.
 function liveStroke() { /* timed for the speed readout: building the stroke so far counts as shapes */ const t0 = perf.on ? performance.now() : 0, S = liveStroke0(); if (perf.on) { const d = performance.now() - t0; perf.shapeMs += d; perf.liveMs += d; } return S; }
+// The id the engine will most likely give the next stroke on this layer: ids are never used twice, not even after an undo,
+// so the highest one given so far is kept per layer (idsUsed). A wrong guess only means a slightly different waver on lift
+const idsUsed = new WeakMap(), idUsed = (id) => { const L = layerOf(active); if (L && id !== NONE && id > (idsUsed.get(L) || 0)) idsUsed.set(L, id); };
+const nextStrokeId = () => { const sc = sceneOf(active); for (const q of sc.strokes) idUsed(q.id); for (const q of sc.fills) idUsed(q.id); return (idsUsed.get(layerOf(active)) || 0) + 1; };
 function liveStroke0() { // the Pen / Line stroke in progress → { ps, lb }
   if (isDotTap(live) && performance.now() - live.tDown > 120) { const D = dotOf(live); return { ps: { id: 0, pts: D.pts, color: ink, width }, lb: D.b }; } // a resting tip: the dot so far
   const now = performance.now(), rest = live.kind === "pen" && live.tFirst != null && DOT_BRUSHES.has(vbrush) ? [live.tFirst - live.tDown, now - live.tLast] : undefined; // resting shows while drawing
   let lb = newBrush(live.kind === "pen" ? pressureProfile(live.pts, live.prs) : undefined, live.kind === "pen" ? speedProfile(live.pts, live.ts) : undefined, rest, live.kind === "pen" ? sideTl(live) || tiltProfile(live.pts, live.tls) : undefined, live.kind === "pen" ? tiltDirProfile(live.pts, live.tds) : undefined);
   if (lb && lb.kind === "airbrush" && live.kind === "pen") { const pz = airPauses(live, live.pts, live.ts, width); if (pz) lb.pz = pz; }
   if (lb && lb.kind === "dash" && lb.fl) { lb = { ...lb }; delete lb.fl; } // dashed, fit to length: the preview keeps the plain spacing (fitting re-spaces every dash as the line grows, and only the part near the pen is drawn again each frame: a jumble); it's fitted on lift
-  const flat = live.kind === "pen" && live.pred ? [...live.pts.flat(), ...live.pred.flat()] : live.pts.flat(), ps = { id: 0, pts: live.kind === "pen" && flat.length >= 6 ? catmullDense(flat, 4) : flat, color: ink, width, lh: 0.75 / view.s }; // the pen previews the smooth curve it will become; lh: the brush outline sampled no finer than ~¾ screen px while drawing (the stroke is rebuilt every frame)
+  const flat = live.kind === "pen" && live.pred ? [...live.pts.flat(), ...live.pred.flat()] : live.pts.flat(), ps = { id: 0, pts: live.kind === "pen" && flat.length >= 6 ? catmullDense(flat, 4) : flat, color: ink, width, lh: 0.75 / view.s, seed: live.seed ??= nextStrokeId() }; // the pen previews the smooth curve it will become; lh: the brush outline sampled no finer than ~¾ screen px while drawing (the stroke is rebuilt every frame)
   return { ps, lb };
 }
 function drawLivePen(t, S) { S ||= liveStroke(); const t0 = perf.on ? performance.now() : 0; drawStrokeAs(t, S.ps, S.lb); drawSymCopies(t, S.ps, S.lb); if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; } } // (t: in world units)
@@ -2425,16 +2431,27 @@ function drawAppended(c, add, L, R) { // as paintLayer draws them (after everyth
 // The airbrush in progress, a stretch at a time: building and painting its whole spray again near the pen each frame
 // is too slow with a wide nozzle (the part that may change reaches far back: on an older iPad 5 frames a second). So
 // once the stroke has moved on past a stretch (it no longer changes: well behind the pen, behind the last points the
-// curve may still bend through), that stretch is painted once onto "airbs" (the picture below with the paint so far)
+// curve may still bend through), that stretch is painted once onto "airbs" (the spray so far, on its own)
 // and left there; each frame only the short tip at the pen is drawn again on top. The stretches meet edge to edge;
 // where the stroke crosses itself they build up like passes. On lift the stroke is drawn whole as usual (the same spray,
 // though where it loops tightly or was drawn quickly it may settle a little). Address ?ap=0: the old way, to compare
 var AP_OFF = /[?&]ap=0\b/.test(location.search);
 const airLive = (S) => !AP_OFF && live && live.kind === "pen" && !live.shape && S.lb && S.lb.kind === "airbrush" && !S.lb.dot && S.ps.pts.length >= 6;
+// The spray in progress is painted on an empty picture of its own and that is laid on the drawing, exactly as a finished
+// stroke is (drawStrokeRaster / drawWetGroup). Painted straight onto the paper, its many faint layers rounded to 8 bits
+// in the other direction: a dense scribble stopped getting darker while drawing and jumped darker when the pen lifted
+const airGlaze = (S) => S.lb.kind === "airbrush" && !!S.lb.tr && !lightLays(S.ps, S.lb); // (as markerWetGroups)
+function airTip(R, D, from) { // → the scratch picture, cleared within D (device px; its clip is set: restore() after), with picture "from" in it
+  const t = snapCanvas("airtip"), w = D[2] - D[0], h = D[3] - D[1]; t.save(); screenXf(t); t.globalAlpha = 1; t.globalCompositeOperation = "source-over";
+  t.beginPath(); t.rect(D[0], D[1], w, h); t.clip(); t.clearRect(D[0], D[1], w, h); if (from) t.drawImage(from.canvas, D[0], D[1], w, h, D[0], D[1], w, h); return t; }
+function airLay(a, base, t, D, glaze) { // D of picture a: the drawing below, with the spray t on it
+  const w = D[2] - D[0], h = D[3] - D[1]; a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over"; a.beginPath(); a.rect(D[0], D[1], w, h); a.clip(); a.clearRect(D[0], D[1], w, h);
+  a.drawImage(base.canvas, D[0], D[1], w, h, D[0], D[1], w, h); if (glaze) a.globalCompositeOperation = "multiply"; a.drawImage(t.canvas, D[0], D[1], w, h, D[0], D[1], w, h); a.restore(); }
 function airAcc(a, base, R, S) {
   const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)));
   let A = snap.air; const first = !A || A.base !== base;
-  if (first) A = snap.air = { base, bs: snapCopy("airbs", base.canvas), s0: 0, P0: null, rect: null };
+  if (first) { const bs = snapCanvas("airbs"); bs.setTransform(1, 0, 0, 1, 0, 0); bs.clearRect(0, 0, R.w, R.h); A = snap.air = { base, bs, s0: 0, P0: null, rect: null }; }
+  const glaze = airGlaze(S);
   const c = new Float64Array(m); for (let i = 1; i < m; i++) c[i] = c[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
   const L = c[m - 1], nReal = live.pts.length; // what no longer changes: the curve through the points up to the third last (the
   let iS = Math.max(0, 4 * (nReal - 3)); const P0 = A.P0; // ones after it, and the predicted ones, still bend it), and nothing that moved since the last frame
@@ -2444,7 +2461,7 @@ function airAcc(a, base, R, S) {
   const rectOf = (s0, s1) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
     return worldRectDev(box, pad, R, M); };
-  const paint1 = (t, s0, s1, noEnd, tS, tE) => { worldXf(t, R); for (const mm of M) { const Q = mm ? applyM(mm, P) : P; drawStrokeAs(t, { ...ps, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w) }, lb); } };
+  const paint1 = (t, s0, s1, noEnd, tS, tE) => { worldXf(t, R); for (const [i, mm] of M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
@@ -2457,10 +2474,7 @@ function airAcc(a, base, R, S) {
     const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
   const rt = rectOf(A.s0, L); D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
   D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
-  if (D[2] > D[0] && D[3] > D[1]) { a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over";
-    a.beginPath(); a.rect(D[0], D[1], D[2] - D[0], D[3] - D[1]); a.clip(); a.clearRect(D[0], D[1], D[2] - D[0], D[3] - D[1]);
-    a.drawImage(A.bs.canvas, D[0], D[1], D[2] - D[0], D[3] - D[1], D[0], D[1], D[2] - D[0], D[3] - D[1]);
-    paint(a, A.s0, L, false); a.restore(); } // the tip, at the pen
+  if (D[2] > D[0] && D[3] > D[1]) { const t = airTip(R, D, A.bs); paint(t, A.s0, L, false); t.restore(); airLay(a, base, t, D, glaze); } // the tip, at the pen
   if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; }
 }
 const rectUnion = (A, B) => !A ? B : !B ? A : [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
@@ -2477,13 +2491,18 @@ function liveAcc(a, base, R) {
   if (snap.air) { snap.air = null; snap.prev = null; } // (was painted a stretch at a time: all of it again)
   const S = S0, D = liveDirty(snap.prev, S, R) || [0, 0, R.w, R.h]; snap.prev = S;
   if (!(D[2] > D[0] && D[3] > D[1])) return;
-  a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over";
-  a.beginPath(); a.rect(D[0], D[1], D[2] - D[0], D[3] - D[1]); a.clip(); a.clearRect(D[0], D[1], D[2] - D[0], D[3] - D[1]);
-  a.drawImage(base.canvas, D[0], D[1], D[2] - D[0], D[3] - D[1], D[0], D[1], D[2] - D[0], D[3] - D[1]);
+  const own = !!S.lb && (S.lb.kind === "airbrush" || S.lb.kind === "pastel"); // faint layers: on a picture of their own (airTip)
+  if (!own) { a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over";
+    a.beginPath(); a.rect(D[0], D[1], D[2] - D[0], D[3] - D[1]); a.clip(); a.clearRect(D[0], D[1], D[2] - D[0], D[3] - D[1]);
+    a.drawImage(base.canvas, D[0], D[1], D[2] - D[0], D[3] - D[1], D[0], D[1], D[2] - D[0], D[3] - D[1]); }
   if (D[2] - D[0] < R.w || D[3] - D[1] < R.h) { const v = R.v, k = R.r * v.s, co = Math.cos(v.r || 0), si = Math.sin(v.r || 0), X = [], Y = []; // the redrawn part in world units: pieces outside it are skipped
     for (const [x, y] of [[D[0], D[1]], [D[2], D[1]], [D[2], D[3]], [D[0], D[3]]]) { const dx = (x - R.r * v.x) / k, dy = (y - R.r * v.y) / k; X.push(co * dx + si * dy); Y.push(-si * dx + co * dy); }
     S.ps.vis = [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]; }
-  worldXf(a, R); drawLivePen(a, S); a.restore(); delete S.ps.vis;
+  if (own) { const gl = airGlaze(S), t = airTip(R, D), t0 = perf.on ? performance.now() : 0; S.ps.vis ||= [-1e12, -1e12, 1e12, 1e12]; worldXf(t, R);
+    for (const mm of symActive() ? symMats() : [null]) drawBrushStroke(t, mm ? { ...S.ps, pts: applyM(mm, S.ps.pts) } : S.ps, S.lb, undefined, undefined, gl ? 1 : undefined);
+    t.restore(); airLay(a, base, t, D, gl); if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; } }
+  else { worldXf(a, R); drawLivePen(a, S); a.restore(); }
+  delete S.ps.vis;
 }
 function drawLayersCached(px, hoverOnly) { // → true when the backdrop and layers have been drawn
   const vk = snapViewKey(), R = SCREEN(), i = layers.findIndex((L) => L.id === active), ok = i >= 0 && snapLayerOK(layers[i]);
@@ -3952,7 +3971,7 @@ function endGesture(e) {
     if (!(e && e.type === "pointercancel")) { /* a cancelled touch (a palm) leaves nothing */
       const { b, pts } = dotOf(g);
       if (symActive()) { const all = symStrokes({ id: 0, color: ink, width, smooth: false, pts, brush: b }); geomEdit(`dot ×${all.length} (symmetry)`, active, [], all, false); }
-      else { const id = edit("add dot", () => withF64(pts, (p) => { const id = W.fc_add_stroke(p, 2, 0, rgbOf(ink), width) >>> 0; brushesOf(cur()).set(id, b); return id; })); push({ t: "stroke", layer: active, id }); }
+      else { const id = edit("add dot", () => withF64(pts, (p) => { const id = W.fc_add_stroke(p, 2, 0, rgbOf(ink), width) >>> 0; idUsed(id); brushesOf(cur()).set(id, b); return id; })); push({ t: "stroke", layer: active, id }); }
     }
   } else if (g.kind === "pen" && g.pts.length >= 2) {
     if (g.glock) { // a locked stroke ends on a grid point that lies on its line
@@ -3974,7 +3993,7 @@ function endGesture(e) {
       if (b && b.kind === "watercolor") wcWetJoin(all.map((r) => r.id));
     } else if (symActive()) { const all = symStrokes({ id: 0, color: ink, width, smooth: true, pts: g.pts.flat(), brush: b }); geomEdit(`stroke ×${all.length} (symmetry)`, active, [], all, false); if (b && b.kind === "watercolor") wcWetJoin(all.map((r) => r.id)); }
     else {
-      const id = edit("add stroke", () => withF64(g.pts.flat(), (p) => { const id = W.fc_add_stroke(p, g.pts.length, 1, rgbOf(ink), width) >>> 0; if (b) brushesOf(cur()).set(id, b); return id; }));
+      const id = edit("add stroke", () => withF64(g.pts.flat(), (p) => { const id = W.fc_add_stroke(p, g.pts.length, 1, rgbOf(ink), width) >>> 0; idUsed(id); if (b) brushesOf(cur()).set(id, b); return id; }));
       push({ t: "stroke", layer: active, id });
       if (b && b.kind === "watercolor") wcWetJoin([id]);
     }
