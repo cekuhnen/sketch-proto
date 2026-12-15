@@ -82,6 +82,7 @@ let annSel = new Set(); // dimensions / texts selected with the Select tool: "d:
 let texts = [], textSel = -1, textEd = null; // text objects (see "text"), the selected one, the open editor
 let dims = [], dimSel = -1, dimMulti = new Set(); // dimension annotations (see "dimensions"), the selected one (+ more selected with Shift)
 let groups = new Map(), activeGroup = null, layerSel = new Set(), layerMulti = false; // layerSel: layers picked in the panel, the active one among them; layerMulti: picking mode (the bar shows; a plain tap adds / removes); // layer groups: id → { id, name, visible, opacity, open }; a layer's group is L.g
+var AF_OFF = /[?&]af=0\b/.test(location.search); // test switch (address ?af=0): the airbrush as stacked pieces, each layer with its own dots, to compare (see airPaint)
 const brushOpt = { size: 8, opacity: 1, hardness: 0.8, pSize: true, pOpacity: false, flow: 0.3, airSoft: 1, airGrain: 0.45 }; // pixel brushes (see the paint section)
 const airOpt = { soft: 1, dens: 0.65 }; // vector airbrush: edge softness (0 hard … 1 feathered to nothing), strength (centre opacity)
 let docVer = 0; // bumped by every change and undo/redo (cache key for layer bounds)
@@ -1139,7 +1140,7 @@ function brushParts(s, b) {
     // page, so passes build up on the same grain); the tissue leaves a few faint streaks along the stroke, a little
     // darker and lighter. Opaque (laid over, not multiplied): light pastel goes over darker marker. All vector pieces.
     const soft = Math.max(0, Math.min(1, b.soft ?? 0.8)), dens = Math.max(0.05, Math.min(1, b.dens ?? 0.55)), gr = Math.max(0, Math.min(1, b.gr ?? 0.55));
-    const A = brushParts(s, { kind: "airbrush", ...(pr ? { pr } : {}), ...(b.ps ? { ps: true } : {}), ...(b.sa ? { sa: b.sa } : {}), ...(b.dw ? { dw: b.dw } : {}), fk: true, soft, dens, gr, ...(b.st ? { st: b.st, sid: b.sid, se: b.se, sf: b.sf } : {}) });
+    const A = brushParts(s, { kind: "airbrush", nf: 1, ...(pr ? { pr } : {}), ...(b.ps ? { ps: true } : {}), ...(b.sa ? { sa: b.sa } : {}), ...(b.dw ? { dw: b.dw } : {}), fk: true, soft, dens, gr, ...(b.st ? { st: b.st, sid: b.sid, se: b.se, sf: b.sf } : {}) });
     const parts = A.parts.filter((q) => !(q.tex && q.tex.startsWith("speckle"))).map((q) => (q.tex && q.tex.startsWith("mist") ? { ...q, tex: "fiber" } : q));
     if (b.ts !== false) { // tissue streaks
       const seed = s.id | 0, L = F.L, Wd = Math.max(w, 1), ez = (x) => x * x * (3 - 2 * x), str = (u) => (pr && b.ps ? 0.15 + 0.85 * profileAt(pr, u) : 0.75) * ez(Math.min(1, u * L / (0.7 * Wd))) * ez(Math.min(1, (1 - u) * L / (0.9 * Wd)));
@@ -1214,6 +1215,7 @@ function brushParts(s, b) {
     // even tone (b.gt, strokes since 2026-12-15): the dots really cover about a quarter (MIST_COV), not grC, so a grainy
     // stroke came out lighter than a smooth one. With b.gt every grain has the tone of the usual 45 %: its outer layers
     // (up to grT) at the dots' true strength, dots further in made up for what they cover. Without it: as it always was
+    const AF = !AF_OFF && !b.nf; // laid as one smooth field, its grain made from the field when it is painted (airPaint): no dots in the pieces
     const grT = Math.round(N * 0.45), tone = (j, al) => (j <= grT ? al * MIST_COV / grC : al);
     // a layer only where it has a width: the hairline that joined its pieces (where the spray is too faint for it) swelled
     // into tiny dots along the middle when the outline was thinned (slimPath) — so each piece gets its own shape
@@ -1226,7 +1228,9 @@ function brushParts(s, b) {
     // among the outer layers are as strong as the dots would be, the very faint ones two at a time (each alone is less than
     // one step of the screen's 255)
     const own = (j, q) => 1 - (1 - c(j)) / (1 - c(q)), LY = [];
-    if (!grE) for (let j = 1; j <= N; j++) LY.push([j, c(j), j <= grJ ? Math.min(1, own(j, j - 1) / grC) : own(j, j - 1), j <= grJ]);
+    if (AF) { const { dAt } = airTone(b); // as a field: steps of paint (see airPaint), each a whole number of 255ths, finest in the faint tail
+      for (let p = 0; ;) { const st = (p < 15.5 / 255 ? 1 : 2) / 255, o = 1 - Math.exp(-dAt(-2 * Math.log(1 - p - st / 2))); if (o > D) break; LY.push([N * Math.pow(o / D, 1 / 1.35), o, st, false]); p += st; } }
+    else if (!grE) for (let j = 1; j <= N; j++) LY.push([j, c(j), j <= grJ ? Math.min(1, own(j, j - 1) / grC) : own(j, j - 1), j <= grJ]);
     else if (grJ) for (let j = 0; j < N;) { const q = j; if (q < grJ) { j = q + 1; LY.push([j, c(j), Math.min(1, tone(j, own(j, q)) / MIST_COV), true]); continue; }
       j = q < 8 ? Math.min(8, q + 2) : q + 1; LY.push([j, c(j - q === 2 ? j - 0.5 : j), tone(j, own(j, q)), false]); } /* (a pair reaches as far as its two layers, on average) */
     else { // no grain: the same tone in many fine layers, each a whole number of the screen's 255 steps — no visible steps, and no rounding that adds up to a darker spray
@@ -1237,6 +1241,18 @@ function brushParts(s, b) {
       for (let t = 0; ;) { const al = t < t1 ? 2 / 255 : aIn, e = t - Math.log(1 - al), mid = (t + e) / 2; if (mid > t2) break; LY.push([xAt(Math.min(e, t2)), c(xAt(mid) + 0.5), al, false]); t = e; } }
     // the stroke in progress (s.vis: the part of the world drawn again this frame): the layers are built only along the
     // samples near it — the rest of the stroke is already on the screen. Same shapes there as the whole stroke's
+    // loops: where the stroke comes back over itself it is cut on the way round, so the two passes are pieces of their own
+    // and add up, as they do while it is drawn (one outline covers a place once, however often it passes there). Only where it
+    // runs fairly straight and no other pass is near: there the cut is seamless; elsewhere it would show as an edge
+    const cuts = []; if (AF && !win && !SEC && F.L > 3 * w) { const q = w / Math.max(1e-6, spF), stp = Math.max(1, Math.floor(0.3 * q), Math.ceil(F.n / 700)), far = Math.ceil(2.6 * q), hf = Math.ceil(1.2 * q), d2 = (i, k) => (F.X[k] - F.X[i]) ** 2 + (F.Y[k] - F.Y[i]) ** 2, r2 = (1.3 * w) ** 2, s2 = (1.65 * w) ** 2, f2 = (1.4 * w) ** 2, ok2 = new Map(); let a = 0;
+      const free = (c) => { let v = ok2.get(c); if (v == null) { v = c >= hf && c < F.n - hf && d2(c - hf, c + hf) >= s2; for (let i = 0; v && i < F.n; i += stp) if (Math.abs(i - c) > 2 * q && d2(i, c) < f2) v = false; ok2.set(c, v); } return v; };
+      for (let k = far; k < F.n; k += stp) for (let i = F.closed ? Math.max(a, k - F.n + 1 + far) : a; i <= k - far; i += stp) if (d2(i, k) < r2) { const m = Math.round((i + k) / 2 / stp) * stp; let c = -1;
+        for (let o = 0; c < 0 && o <= (k - i) / 2; o += stp) c = m - o > a && free(m - o) ? m - o : free(m + o) && m + o < k ? m + o : -1;
+        if (c >= 0) { cuts.push(c); a = c; } break; } }
+    const cutUp = (G, h, o, cp, k0) => { const K = cuts.map((k) => k - k0).filter((k) => k > 1 && k < h.length - 2), z = h.length - 1; if (!K.length) return pieces(G, h, o, cp);
+      const E = [0, ...K, z], part = (q, n, c) => pieces({ X: q(G.X), Y: q(G.Y), NX: q(G.NX), NY: q(G.NY), n, closed: false }, q(h), o && q(o), c), last = K.length;
+      if (G.closed) return [...K.slice(1).flatMap((k, i) => part((v) => v.slice(K[i], k + 1), k - K[i] + 1, 0)), ...part((v) => [...v.slice(K[last - 1]), ...v.slice(1, K[0] + 1)], z - K[last - 1] + 1 + K[0], 0)]; // (a closed stroke: its end runs on into its start)
+      return E.slice(1).flatMap((k, i) => part((v) => v.slice(E[i], k + 1), k - E[i] + 1, (i === 0 ? cp & 1 : 0) | (i === last ? cp & 2 : 0))); };
     const byLeg = grE && legs.length && !win ? legs.map(() => []) : null; // even tone: pass after pass, as they were sprayed (and as the stroke in progress lays them) — laid layer after layer over all passes, the rounding to 255 steps added up to a darker scribble
     for (const [li, [j, need, aj, dots]] of LY.entries()) {
       const hj = new Array(F.n); let any = false;
@@ -1255,14 +1271,14 @@ function brushParts(s, b) {
       if (JN) { const K = joinKs(li); if (!K) continue; const G = joinF(K), hG = K.map((k) => lerpK(hj, k));
         const o = lean && hG.map((v, i) => { const k = K[i], q = Math.min(F.n - 2, Math.floor(k)), f = k - q, A = lean[q], B = lean[q + 1]; return v * 0.45 * ((A[0] + (B[0] - A[0]) * f) * G.NX[i] + (A[1] + (B[1] - A[1]) * f) * G.NY[i]); });
         for (const fill of pieces(G, hG, o, capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
-      else if (legs.length) for (const [i, [k0, k1, tS, tE]] of legsAt(F, legs, j, w).entries()) { const G = legFrame(F, k0, k1, tS, tE, 0.3 * w), hG = hj.slice(k0, k1 + 1); for (const fill of pieces(G, hG, leanOn(G, hG, k0), legCaps(F, k0, k1, tS, tE))) (byLeg ? byLeg[i] : parts).push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
-      else for (const fill of pieces(F, hj, leanOn(F, hj, 0), capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
+      else if (legs.length) for (const [i, [k0, k1, tS, tE]] of legsAt(F, legs, j, w).entries()) { const G = legFrame(F, k0, k1, tS, tE, 0.3 * w), hG = hj.slice(k0, k1 + 1); for (const fill of cutUp(G, hG, leanOn(G, hG, k0), legCaps(F, k0, k1, tS, tE), k0)) (byLeg ? byLeg[i] : parts).push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
+      else for (const fill of cutUp(F, hj, leanOn(F, hj, 0), capS, 0)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
     }
     if (byLeg) for (const q of byLeg) for (const p of q) parts.push(p);
     // overspray: a real airbrush scatters a faint haze of fine droplets beyond the soft edge — a few sparse layers of
     // dots, wider and fainter outwards; held far away (pressure as distance, a light touch) the scatter is wider and denser
     { const far = (u) => (pd ? 1 + 0.9 * (1 - pp(u)) : 1); // (through a stencil it is clipped with the rest)
-      const haze = grE ? Math.min(1, grA / 0.45) : 1; /* (with b.gt it follows the grain: none at 0 %) */
+      const haze = AF ? 0 : grE ? Math.min(1, grA / 0.45) : 1; /* (with b.gt it follows the grain: none at 0 %) */
       if (haze > 0) for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]])
         parts.push(...bandsW((k) => hR[ok(k)] * (1 + (fr - 1) * far(F.U[k])), (u) => Math.min(1, str[ok(kU(u))] * (0.6 + 0.4 * far(u))), Math.min(1, haze * al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); }
     for (const [uz, ms] of PZ) { // a pause: a round spot that builds up past the stroke's own strength, towards solid paint
@@ -1273,10 +1289,10 @@ function brushParts(s, b) {
       const kz = Math.min(1, ms / 800); if (kz < 0.08) continue;
       let k = 0, k2 = F.n - 1; while (k < k2) { const mq = (k + k2) >> 1; if (F.U[mq] < uz) k = mq + 1; else k2 = mq; } // the first sample at or past it
       if (win && !KS.includes(k)) continue; ok(k); // (the stroke in progress: a spot away from the part drawn again is already there)
-      const Rs = hR[k] * (0.55 + 0.35 * kz), sd = Math.min(0.9, 0.6 * kz * (pd ? 0.3 + 0.7 * pp(uz) : pAt(uz))), sk = softK[k], NS = 14, cs = (j) => sd * Math.pow(j / NS, 1.5);
+      const Rs = hR[k] * (0.55 + 0.35 * kz), sd = Math.min(0.9, 0.6 * kz * (pd ? 0.3 + 0.7 * pp(uz) : pAt(uz))), sk = softK[k], NS = AF ? Math.max(2, Math.ceil(127 * (1 - Math.sqrt(1 - sd)))) : 14, cs = (j) => (AF ? Math.min(sd, 1 - (1 - (2 * j - 1) / 255) ** 2) : sd * Math.pow(j / NS, 1.5));
       for (let j = 1; j < NS; j++) { const gq = cs(j) / sd, rr = Rs * ((1 - sk) + sk * Math.cbrt(-Math.log(gq) / 1.6)); if (rr < 0.05) continue;
         const P = []; for (let a = 0; a < 32; a++) { const t = a / 32 * 6.2832; P.push(F.X[k] + rr * Math.cos(t), F.Y[k] + rr * Math.sin(t)); }
-        parts.push({ fill: P, alpha: +(1 - (1 - cs(j)) / (1 - cs(j - 1))).toFixed(5), lo: 1 }); }
+        parts.push({ fill: P, alpha: AF ? 2 / 255 : +(1 - (1 - cs(j)) / (1 - cs(j - 1))).toFixed(5), lo: 1 }); }
     }
     if (b.sp && !F.closed) { // spits (option): where the trigger is pressed the airbrush spits a few droplets — small round dots
       // round the start, a couple flung on ahead; now and then one more along a long stroke
@@ -1305,7 +1321,7 @@ function brushParts(s, b) {
     // scaled up (see loPaint) — only when the whole edge is feathered (a harder edge, from Softness or pressure as distance, would blur)
     // (loW: the narrowest the half-width can get — the same for the stroke in progress and the finished one)
     const loW = soft >= 0.98 && !pd ? R * (pr ? 0.8 : 1) * 0.91 : 0;
-    return { comp: null, parts, ...clip, ...(loW > 0 ? { loW } : {}) };
+    return { comp: null, parts, ...clip, ...(loW > 0 ? { loW } : {}), ...(AF ? { af: { gr: grA, seed: sd, q: airTone(b).q } } : {}) };
   }
   if (kind === "smudge") { // dragged, blended paint (like a pastel / charcoal smudge or a blender): a soft body with a smooth falloff (no hard edge) that thins out as the paint runs out, and fine bristle streaks that run the whole length, wander a little across it, vary smoothly in strength and run out one by one at the end (a frayed tail); pressure sets the strength (or how far the paint reaches)
     // tool (b.tt): finger — smooth and soft; stump — a firm paper blending stump: tighter, grainy, runs out sooner;
@@ -1560,7 +1576,7 @@ function lightAdjust(g, s, b) {
 function partsOf(s, b, cp) {
   const key = `${b.gt ? s.color : 0}|${b.spk || 0}|${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.mz ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.sk ?? ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
   let e = brushCache.get(s);
-  if (!e || e.key !== key) { const t0 = perf.on ? performance.now() : 0; let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); if (perf.on && s.id === 0) perf.shapeMs += performance.now() - t0; } /* (readout: the stroke in progress only) */ // the stroke's opacity (b.op) scales every piece
+  if (!e || e.key !== key) { const t0 = perf.on ? performance.now() : 0; let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = g.af ? { ...g, af: { ...g.af, op: b.op } } : { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); if (perf.on && s.id === 0) perf.shapeMs += performance.now() - t0; } /* (readout: the stroke in progress only) */ // the stroke's opacity (b.op) scales every piece
   return e.g;
 }
 const grainCache = new Map();
@@ -1781,7 +1797,7 @@ const outlineIds = new WeakMap(); let outlineUid = 0;
 const outlineId = (o) => { let i = outlineIds.get(o); if (i == null) outlineIds.set(o, (i = ++outlineUid)); return i; };
 function strokeRasterOK(g) {
   if (BENCH.noras) return false;
-  if (g._rok == null) g._rok = g.parts.some((p) => p.tex || p.grain) && g.parts.every((p) => !p.comp) && (!g.comp || g.comp === "multiply" || g.comp === "darken");
+  if (g._rok == null) g._rok = (g.af || g.parts.some((p) => p.tex || p.grain)) && g.parts.every((p) => !p.comp) && (!g.comp || g.comp === "multiply" || g.comp === "darken");
   return g._rok;
 }
 function strokeRasterBox(g) {
@@ -1814,6 +1830,7 @@ function drawStrokeRaster(c, s, b, cp, wr, g, grp = 0, op = null) { // → true 
   const spent = rasterSlice && rasterSlice.n > 0 && (rasterSlice.ms >= RASTER_SLICE.ms || rasterSlice.px >= RASTER_SLICE.px); // this frame has made its share of new pictures
   if (usable && !fresh && !zooming && spent) rasterMore(); // (drawn scaled now, made again in a coming frame)
   const air = !!b && b.kind === "airbrush", quick = !!rasterSlice && (zooming || spent); // quick: no time for this stroke in this frame
+  if (g.af && rasterSlice && zooming && !fresh && !spent && g._fld) { rasterSlice.px += W * H; rasterSlice.n++; return false; } // the view moves: painted straight onto the screen from its kept field, its grain made for this very zoom
   if (!(fresh || (usable && quick))) { const tMk = rasterSlice ? performance.now() : 0;
     // room for it: pictures not used in this frame are let go, oldest first; if that is not enough (zoomed in, many big
     // strokes on screen), this one is drawn directly — letting go of ones just used would only make them all again each frame
@@ -1878,6 +1895,7 @@ let rasterNG = false; const isMist = (p) => !!p.tex && p.tex.charCodeAt(0) === 1
 function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
   const dng = rasterDirectNG; rasterDirectNG = false; /* (set by drawStrokeRaster for the stroke it had no room for: this one) */
   const ng = (rasterNG || dng) && !!b && b.kind === "airbrush" && !s.vis && !s.secF;
+  if (g.af) return airPaint(c, s, g, grp, ng);
   c.save(); const slim = !s.vis && !s.secF && !!b && b.kind === "airbrush"; let kS = 0; const kOf = () => { if (!kS) { const T = c.getTransform(); kS = Math.hypot(T.a, T.b) || 1; } return kS; }; /* (the stroke in progress is built again every frame: thinning its outlines would cost more than it saves) */
   if (g.comp && !grp) c.globalCompositeOperation = g.comp;
   const one = (p, k = 1) => {
@@ -1894,6 +1912,101 @@ function drawBrushStrokeNow(c, s, b, cp, wr, grp, g = partsOf(s, b, cp)) {
   for (const p of g.parts) if (!(BENCH.notex && p.tex)) for (const [key, sp, k] of (vis && !pieceIn(p, vis) ? [] : partVariants(g, p, wr))) { if (!sp.length) { one(p, k); continue; } let G = groups.get(key); if (!G) groups.set(key, G = { sp, items: [] }); G.items.push([p, k]); }
   for (const G of groups.values()) { c.save(); applyClips(c, G.sp); for (const [p, k] of G.items) one(p, k); c.restore(); }
   c.restore();
+}
+// ── The airbrush's grain ── The spray is painted in two steps. First the field: its smooth layers, in black, on a picture
+// of their own — how much paint lies where, nothing else. Then the grain: every point of the page has a threshold (airTile),
+// and a droplet shows where the field is above it. So the spray thins out by having fewer droplets, as a real one does,
+// and no outline shows: there is none, only one smooth field. (Before, each of some 18 layers was filled with a small
+// repeating dot tile: the tile beat against the screen's pixels as a moiré, and each layer's edge showed as a step.)
+// Tone: the thresholds have AIR_G levels, 0 … (AIR_G − 1) / AIR_G, equally often, and a droplet goes from nothing to solid
+// over 1 / AIR_G: averaged, the droplets cover exactly what the field says, at any grain.
+// Zoom: the grain belongs to the page and grows with it. Where its droplets get smaller than the pixels it is kept at
+// the pixels' size and fades by what averaging so many droplets would leave: far out the spray is smooth, without flicker.
+// Adding up: many faint layers laid over one another (source-over) are rounded to 255 steps each time, differently on the
+// processor and the graphics chip, and up to half of the paint got lost. So the field holds paint, which is added
+// ("lighter": exact): p. It covers 1 − (1 − p)², worked out once, from the sum. Passes simply add up, and the stretches
+// of a stroke in progress meet without a seam.
+// The field is soft, so a small picture of it does for every zoom (airField, kept with the stroke): zooming only makes
+// the grain again — a few whole-picture copies, no outlines, no script per pixel.
+const AIR_OPEN = 1.12, AIR_G = 4, AIR_KP = 0.55, AIR_TEX = 0.088, AIR_PX = 0.42, AIR_TURN = 0.5404; // AIR_OPEN: a droplet's strength against the spray's full one – above 1 the droplets never quite close, so specks show in the middle too; AIR_G: fewer levels – softer droplets, fainter towards the edge; AIR_KP: the grain setting that gives their full contrast; AIR_TEX: world units per point of the tile (a droplet is about 3.5); AIR_PX: … at least this many device pixels; AIR_TURN: the tile lies at an angle, so its points never line up with the pixels
+const FLD_PX = 20, FLD_MAX = 1.5e6, FLD_ALL = 12e6; const fldKept = new Set(); let fldPx = 0;
+// The spray's fall-off for a brush record: dAt(t) – the layer (−ln of what it leaves clear, on the curve D · e^(−1.6 (r/R)³))
+// reached with t of cover laid: the faint outer part is laid at MIST_COV / 0.62 of its strength (the usual 45 % grain's tone),
+// bending smoothly into the full slope further in; q – the cover at full strength
+function airTone(b) {
+  const D = Math.max(0.02, Math.min(0.995, b.dens ?? 0.65)), gr = b.gr === true ? 0.45 : +b.gr || 0, T = b.gt ? 18 : gr > 0 ? Math.round(40 * (0.18 + 0.6 * Math.min(1, gr))) : 0; // (without b.gt, older strokes: as far in as their dots reached)
+  const m = T ? MIST_COV / 0.62 : 1, d1 = T ? -Math.log(1 - D * Math.pow(T / 40, 1.35)) : 1, tOf = (d) => d - (1 - m) * d1 * (1 - Math.exp(-d / d1));
+  const dAt = (t) => { let d = t < m * d1 ? t / m : t + (1 - m) * d1; for (let i = 0; i < 6; i++) d = Math.max(0, d - (tOf(d) - t) / (1 - (1 - m) * Math.exp(-d / d1))); return d; };
+  return { dAt, q: 1 - Math.exp(-tOf(-Math.log(1 - D))) };
+}
+let airTileCv = null;
+function airTile() { // the thresholds: noise without clumps (neither very fine nor broad), every level equally often; as the alpha of a tile
+  if (airTileCv) return airTileCv; const N = 512, n2 = N * N, M = N - 1; let a = new Float32Array(n2); for (let i = 0; i < n2; i++) a[i] = hash01(i * 3 + 77);
+  const blur = (src, r) => { const R = Math.ceil(2.5 * r), K = new Float32Array(2 * R + 1); let sum = 0; for (let i = -R; i <= R; i++) sum += K[i + R] = Math.exp(-i * i / (2 * r * r)); for (let i = 0; i <= 2 * R; i++) K[i] /= sum;
+    const pass = (s) => { const o = new Float32Array(n2); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let v = 0; for (let i = -R; i <= R; i++) v += K[i + R] * s[y * N + ((x + i) & M)]; o[x * N + y] = v; } return o; }; // (along the rows, turned: twice is both ways)
+    return pass(pass(src)); };
+  const f = blur(a, 1.05), g = blur(a, 4); let lo = Infinity, hi = -Infinity; for (let i = 0; i < n2; i++) { const v = f[i] - 0.7 * g[i]; a[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+  const B = 65536, cnt = new Uint32Array(B + 1), q = (v) => Math.min(B - 1, Math.floor((v - lo) / (hi - lo) * B)); for (let i = 0; i < n2; i++) cnt[q(a[i]) + 1]++; for (let i = 0; i < B; i++) cnt[i + 1] += cnt[i];
+  const cv2 = document.createElement("canvas"); cv2.width = cv2.height = N; const c = cv2.getContext("2d"), im = c.createImageData(N, N);
+  for (let i = 0; i < n2; i++) im.data[4 * i + 3] = Math.round(255 * Math.min(AIR_G - 1, Math.floor(cnt[q(a[i])] / n2 * AIR_G)) / AIR_G);
+  c.putImageData(im, 0, 0); return (airTileCv = cv2);
+}
+const airCvs = []; let airPat = null;
+const airSet = (w, h) => (w <= 1400 && h <= 1400 ? 0 : 3); // two sets of three: Safari copies a whole picture where only a part is used, so the small parts drawn again at the pen have small ones
+function airScratch(i, w, h) { // scratch picture i, at least w × h, clipped to that and empty there
+  i += airSet(w, h);
+  let g = airCvs[i]; if (!g || g.canvas.width < w || g.canvas.height < h) { const e = document.createElement("canvas"); e.width = Math.max(w, g ? g.canvas.width : 0); e.height = Math.max(h, g ? g.canvas.height : 0); g = airCvs[i] = e.getContext("2d"); g.save(); }
+  g.restore(); g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = "source-over"; g.beginPath(); g.rect(0, 0, w, h); g.clip(); g.clearRect(0, 0, w, h); return g; }
+// src's part x0, y0, w × h holds the field; → a scratch picture with the spray (grain and colour) at 0, 0. M: world → src's pixels
+function airGrain(src, x0, y0, w, h, M, af, own = false) { // own: src is scratch picture 0 already, the part at 0, 0
+  let X; if (own) X = airCvs[airSet(w, h)]; else { X = airScratch(0, w, h); X.drawImage(src, x0, y0, w, h, 0, 0, w, h); }
+  X.setTransform(1, 0, 0, 1, 0, 0); X.globalAlpha = 1;
+  const k = Math.hypot(M.a, M.b) || 1, size = AIR_TEX * (1 + 1.5 * Math.max(0, af.gr - 0.45) / 0.55), sc = Math.max(size, AIR_PX / k); // above 45 % the droplets get coarser
+  const kp = Math.min(1, af.gr / AIR_KP) * Math.min(1, size / sc);
+  X.globalCompositeOperation = "source-over"; X.drawImage(X.canvas, 0, 0, w, h, 0, 0, w, h); // paint → cover: 1 − (1 − p)²
+  if (kp > 0.02) {
+    // a droplet is a little stronger (AIR_OPEN) than the spray's full strength, so where the spray is full the droplets nearly
+    // run together, with fine specks between them; what passes lay on top of that (the field above q) is smooth
+    const q = Math.max(0.05, Math.min(1, (af.q ?? 1) * AIR_OPEN)), copy = (a, b, al = 1) => { a.globalAlpha = al; a.drawImage(b.canvas, 0, 0, w, h, 0, 0, w, h); a.globalAlpha = 1; };
+    const Y = airScratch(1, w, h), Z = airScratch(2, w, h), flat = (a, op, al) => { a.globalCompositeOperation = op; a.fillStyle = `rgba(0,0,0,${al})`; a.fillRect(0, 0, w, h); }; airPat ||= Y.createPattern(airTile(), "repeat");
+    const sd = af.seed | 0, ox = hash01(sd * 2 + 5) * 512, oy = hash01(sd * 2 + 6) * 512; // each stroke its own droplets, so overlapping sprays build up
+    airPat.setTransform(new DOMMatrix([M.a, M.b, M.c, M.d, M.e - x0, M.f - y0]).scaleSelf(sc, sc).rotateSelf(AIR_TURN * 180 / Math.PI).translateSelf(ox, oy));
+    Z.globalCompositeOperation = "lighter"; for (let v = 1 / q; v > 1e-3; v--) copy(Z, X, Math.min(1, v)); // the field as a share of q, at most 1
+    flat(Y, "source-over", 1); Y.globalCompositeOperation = "destination-out"; copy(Y, Z); // 1 − that
+    Y.globalCompositeOperation = "lighter"; Y.fillStyle = airPat; Y.fillRect(0, 0, w, h); // + threshold
+    flat(Z, "source-over", 1); Z.globalCompositeOperation = "destination-out"; copy(Z, Y); // share − threshold, where above 0
+    Z.globalCompositeOperation = "lighter"; for (let i = 1; i < AIR_G; i *= 2) copy(Z, Z); // × AIR_G: the droplets
+    const over = q < 1 && af.over !== false; // (over false: no passes on top of each other here, nothing above q)
+    if (over) { flat(Y, "copy", 1); Y.globalCompositeOperation = "destination-out"; copy(Y, X); flat(Y, "lighter", q); } // 1 − (cover − q, where above 0)
+    flat(X, "destination-in", 1 - kp); X.globalCompositeOperation = "lighter"; copy(X, Z, kp * q); // the smooth spray and the droplets, by kp
+    if (over) { flat(Z, "copy", 1); Z.globalCompositeOperation = "destination-out"; copy(Z, Y); copy(X, Z, kp); }
+  }
+  X.globalCompositeOperation = "source-in"; X.fillStyle = af.color; X.fillRect(0, 0, w, h); X.globalCompositeOperation = "source-over"; return X.canvas;
+}
+function airPieces(o, s, g, k) { // the field's pieces, in black, onto o (k: o's pixels per unit)
+  const vis = s.vis && !s.secF ? s.vis : null, thin = !s.vis && !s.secF; o.fillStyle = "#000"; o.globalCompositeOperation = "lighter";
+  const one = (p, q) => { const a = Math.min(1, (p.alpha ?? 1) * q); o.globalAlpha = p.lo ? a : 1 - Math.sqrt(1 - a); if (p.fill || p.fills) { o.fillStyle = p.tex ? brushTex(o, p.tex, "#000000") : "#000"; o.fill(thin && slimOK(p) ? slimPath(p, k) : (p.path ||= p.fills ? multiPath(p.fills) : polyPath(p.fill))); } };
+  for (const p of g.parts) { if (vis && !pieceIn(p, vis)) continue; for (const [, sp, q] of partVariants(g, p, null)) { if (!sp.length) one(p, q); else { o.save(); applyClips(o, sp); one(p, q); o.restore(); } } }
+}
+function airField(g, s) { // the stroke's whole field, small, for any zoom → { cv, x, y, w, h } (world), or null: too big, or its edge too hard
+  if (!g.loW || g.clipAll || g.parts.some((p) => !p.lo)) return null; let e = g._fld;
+  if (!e) { const bb = strokeRasterBox(g); if (!bb) return null; const k = FLD_PX / g.loW, W = Math.ceil((bb[2] - bb[0]) * k) + 4, H = Math.ceil((bb[3] - bb[1]) * k) + 4; if (W * H > FLD_MAX || W > 4096 || H > 4096) return null;
+    const cv2 = document.createElement("canvas"); cv2.width = W; cv2.height = H; const o = cv2.getContext("2d"); o.setTransform(k, 0, 0, k, 2 - bb[0] * k, 2 - bb[1] * k); airPieces(o, s, g, k);
+    e = g._fld = { g, k, cv: cv2, px: W * H, x: bb[0] - 2 / k, y: bb[1] - 2 / k, w: W / k, h: H / k }; fldPx += e.px; }
+  fldKept.delete(e); fldKept.add(e); for (const q of fldKept) { if (fldPx <= FLD_ALL || q === e) break; fldKept.delete(q); fldPx -= q.px; q.g._fld = null; } // least recently used go first
+  return e;
+}
+function airPaint(c, s, g, grp, ng) { // an airbrush stroke onto c (ng: smooth, without its grain)
+  const T = c.getTransform(), k = Math.hypot(T.a, T.b) || 1;
+  if (s.secF) { c.save(); airPieces(c, s, g, k); c.restore(); return; } // a stretch of the stroke in progress: the bare field, the grain comes when it is laid on (airLay)
+  const bb = strokeRasterBox(g); if (!bb) return; const dev = (v) => { let a = Infinity, b = Infinity, e = -Infinity, d = -Infinity; for (const [x, y] of [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]]) { const X = T.a * x + T.c * y + T.e, Y = T.b * x + T.d * y + T.f; if (X < a) a = X; if (X > e) e = X; if (Y < b) b = Y; if (Y > d) d = Y; } return [a, b, e, d]; };
+  const D = dev(bb), V = s.vis ? dev(s.vis) : D, x0 = Math.max(0, Math.floor(Math.max(D[0], V[0])) - 2), y0 = Math.max(0, Math.floor(Math.max(D[1], V[1])) - 2), w = Math.min(c.canvas.width, Math.ceil(Math.min(D[2], V[2])) + 2) - x0, h = Math.min(c.canvas.height, Math.ceil(Math.min(D[3], V[3])) + 2) - y0;
+  if (!(w > 0 && h > 0)) return;
+  const X = airScratch(0, w, h), F = s.vis || (g.loW && k < 0.5 * FLD_PX / g.loW) ? null : airField(g, s); X.imageSmoothingEnabled = true;
+  X.setTransform(T.a, T.b, T.c, T.d, T.e - x0, T.f - y0);
+  if (F) X.drawImage(F.cv, F.x, F.y, F.w, F.h); else airPieces(X, s, g, k);
+  const o = airGrain(null, x0, y0, w, h, T, { ...g.af, color: s.color, gr: ng ? 0 : g.af.gr }, true);
+  c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = Math.min(1, (g.af.op ?? 1) * (grp || 1)); if (!grp) c.globalCompositeOperation = g.comp || "source-over"; c.drawImage(o, 0, 0, w, h, x0, y0, w, h); c.restore();
 }
 // Soft airbrush layers at a lower resolution: the stroke's fade spans many device pixels (g.loW: its narrowest
 // half-width, world units), so its layers are painted into a smaller picture — LO_PX pixels across that fade at least —
@@ -2458,9 +2571,10 @@ const airGlaze = (S) => S.lb.kind === "airbrush" && !!S.lb.tr && !lightLays(S.ps
 function airTip(R, D, from) { // → the scratch picture, cleared within D (device px; its clip is set: restore() after), with picture "from" in it
   const t = snapCanvas("airtip"), w = D[2] - D[0], h = D[3] - D[1]; t.save(); screenXf(t); t.globalAlpha = 1; t.globalCompositeOperation = "source-over";
   t.beginPath(); t.rect(D[0], D[1], w, h); t.clip(); t.clearRect(D[0], D[1], w, h); if (from) t.drawImage(from.canvas, D[0], D[1], w, h, D[0], D[1], w, h); return t; }
-function airLay(a, base, t, D, glaze) { // D of picture a: the drawing below, with the spray t on it
+function airLay(a, base, t, D, glaze, af = null) { // af: t holds the bare field (black), its grain and colour still to come // D of picture a: the drawing below, with the spray t on it
   const w = D[2] - D[0], h = D[3] - D[1]; a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over"; a.beginPath(); a.rect(D[0], D[1], w, h); a.clip(); a.clearRect(D[0], D[1], w, h);
-  a.drawImage(base.canvas, D[0], D[1], w, h, D[0], D[1], w, h); if (glaze) a.globalCompositeOperation = "multiply"; a.drawImage(t.canvas, D[0], D[1], w, h, D[0], D[1], w, h); a.restore(); }
+  a.drawImage(base.canvas, D[0], D[1], w, h, D[0], D[1], w, h); if (glaze) a.globalCompositeOperation = "multiply";
+  if (af) { const o = airGrain(t.canvas, D[0], D[1], w, h, af.M, af); a.globalAlpha = af.op ?? 1; a.drawImage(o, 0, 0, w, h, D[0], D[1], w, h); } else a.drawImage(t.canvas, D[0], D[1], w, h, D[0], D[1], w, h); a.restore(); }
 function airAcc(a, base, R, S) {
   const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)));
   let A = snap.air; const first = !A || A.base !== base;
@@ -2471,7 +2585,7 @@ function airAcc(a, base, R, S) {
   let iS = Math.max(0, 4 * (nReal - 3)); const P0 = A.P0; // ones after it, and the predicted ones, still bend it), and nothing that moved since the last frame
   if (P0) { const n = Math.min(iS, P0.length / 2 - 1); let i = 0; while (i <= n && P0[2 * i] === P[2 * i] && P0[2 * i + 1] === P[2 * i + 1]) i++; iS = Math.min(iS, Math.max(0, i - 1)); } else iS = 0;
   const tip = 1.5 * w; let sT = Math.min(c[Math.min(iS, m - 1)] - (AIR_JOIN + 0.3) * w, L - tip); /* (the layers are cut up to AIR_JOIN widths past it, with their sides set by 0.3 widths more: that far it must not change any more) */ const M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12];
-  const pd = lb.pd && lb.pr, tl = lb.tl && lb.tx, hRm = 0.5 * w * (pd ? 1.35 : 1) * (tl ? 1.6 : 1) * (lb.pz ? 1.375 : 1) * 1.13, pad = Math.max(1.4 * w, hRm * (1 + 0.7 * (pd ? 1.9 : 1)) + (tl ? 0.45 * hRm : 0)) + AIR_JOIN * w + 4 / view.s;
+  const pd = lb.pd && lb.pr, tl = lb.tl && lb.tx, hRm = 0.5 * w * (pd ? 1.35 : 1) * (tl ? 1.6 : 1) * (lb.pz ? 1.375 : 1) * 1.13, pad = (AF_OFF ? Math.max(1.4 * w, hRm * (1 + 0.7 * (pd ? 1.9 : 1)) + (tl ? 0.45 * hRm : 0)) : Math.max(hRm * 1.45 * (tl ? 1.45 : 1), lb.sp ? w : 0)) + AIR_JOIN * w + 4 / view.s; /* (the field ends at 1.4 times the half-width: no overspray beyond) */
   const rectOf = (s0, s1) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
     return worldRectDev(box, pad, R, M); };
@@ -2488,7 +2602,10 @@ function airAcc(a, base, R, S) {
     const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
   const rt = rectOf(A.s0, L); D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
   D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
-  if (D[2] > D[0] && D[3] > D[1]) { const t = airTip(R, D, A.bs); paint(t, A.s0, L, false); t.restore(); airLay(a, base, t, D, glaze); } // the tip, at the pen
+  if (D[2] > D[0] && D[3] > D[1]) { const t = airTip(R, D, A.bs); paint(t, A.s0, L, false); worldXf(t, R); const M0 = t.getTransform(); t.restore();
+    let over = M.length > 1 || !!lb.pz || turns.length > 0 || !!(lb.dw && lb.dw[0] > 200); if (!over) { const I = M0.inverse(), q = [[D[0], D[1]], [D[2], D[1]], [D[2], D[3]], [D[0], D[3]]].map(([x, y]) => I.transformPoint(new DOMPoint(x, y))), x0 = Math.min(...q.map((v) => v.x)) - w, x1 = Math.max(...q.map((v) => v.x)) + w, y0 = Math.min(...q.map((v) => v.y)) - w, y1 = Math.max(...q.map((v) => v.y)) + w;
+      let out = false; for (let i = m - 1; i >= 0; i--) { const inn = P[2 * i] >= x0 && P[2 * i] <= x1 && P[2 * i + 1] >= y0 && P[2 * i + 1] <= y1; if (!inn) out = true; else if (out) { over = true; break; } } if (!over && !out && L > 4 * w) over = true; } // does the stroke come back to the part drawn again?
+    airLay(a, base, t, D, glaze, AF_OFF ? null : { over, M: M0, gr: lb.gr === true ? 0.45 : +lb.gr || 0, seed: (ps.seed ?? ps.id) | 0, q: airTone(lb).q, op: lb.op, color: ps.color }); } // the tip, at the pen
   if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; }
 }
 const rectUnion = (A, B) => !A ? B : !B ? A : [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
@@ -20076,7 +20193,7 @@ function controlPoints(layer) {
 // A brush stroke in SVG: the same primitives as the canvas (brushParts).
 let svgClipN = 0, svgNotIn = new WeakMap(), svgInIds = new WeakMap(); // reset at every export (the ids belong to its defs) // watercolour outline → id of a clip path of everything but it
 function svgBrush(st, br, defs, cp, wr, grp) { // grp: inside a wet marker group (normal blending, stronger: see markerWetGroups)
-  const gp = partsOf(st, br, cp), out = [];
+  const gp = br && br.kind === "airbrush" ? partsOf({ ...st }, { ...br, nf: 1 }, cp) : partsOf(st, br, cp), out = []; /* (the airbrush as layers with their own dots: SVG has no field to make the grain from; nf: see AF in brushParts) */
   const D = (pts, close) => { let d = ""; for (let k = 0; k < pts.length; k += 2) d += (k ? "L" : "M") + n2(pts[k]) + " " + n2(pts[k + 1]); return d + (close ? "Z" : ""); };
   let clipId = null; if (gp.out) { clipId = `fc-cut${++svgClipN}`; defs.push(`<clipPath id="${clipId}"><path clip-rule="evenodd" d="M-1000000 -1000000H1000000V1000000H-1000000Z${gp.out.map((o) => D(o, true)).join("")}"/></clipPath>`); }
   // watercolour over watercolour: the rim only outside all the strokes it overlaps (nested clips: an intersection);
