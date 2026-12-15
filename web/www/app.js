@@ -465,6 +465,33 @@ function ribbon(F, hw, off, caps = 3) { // caps: 1 = round start, 2 = round end 
   if (!F.closed && caps & 1) cap(out, X[0], Y[0], NX[0], NY[0], hw[0], off ? off[0] : 0, -1);
   return out;
 }
+// The same for a wide soft brush in tight bends: where a bend is tighter than the brush is wide, the inner side runs
+// backwards, and the little triangles it sweeps there count against the rest of the outline (nonzero fill): pale
+// pinholes, wedges and notches inside the bend. Going round each of them twice the right way makes it count as paint —
+// the outline then covers exactly what the brush's width sweeps over. And the nozzle is round: along such a bend it also
+// leaves its round spot every little way (not right before a flat end, where the next piece goes on). Still one ring,
+// so it can be thinned as usual
+function bendRibbon(F, hw, off, caps) {
+  const { X, Y, NX, NY, n } = F, LX = new Array(n), LY = new Array(n), RX = new Array(n), RY = new Array(n), out = [];
+  for (let k = 0; k < n; k++) { const o = off ? off[k] : 0, l = hw[k] + o, r = hw[k] - o; LX[k] = X[k] + NX[k] * l; LY[k] = Y[k] + NY[k] * l; RX[k] = X[k] - NX[k] * r; RY[k] = Y[k] - NY[k] * r; }
+  const fold = (k) => { // the widths at k and k + 1 cross → [x, y, on the left side?]
+    const ax = RX[k] - LX[k], ay = RY[k] - LY[k], bx = RX[k + 1] - LX[k + 1], by = RY[k + 1] - LY[k + 1], d = ax * by - ay * bx; if (Math.abs(d) < 1e-9) return null;
+    const ex = LX[k + 1] - LX[k], ey = LY[k + 1] - LY[k], t = (ex * by - ey * bx) / d, u = (ex * ay - ey * ax) / d; if (!(t > 0 && t < 1 && u > 0 && u < 1)) return null;
+    const x = LX[k] + ax * t, y = LY[k] + ay * t; return [x, y, (LX[k] - x) * (LY[k + 1] - y) - (LX[k + 1] - x) * (LY[k] - y) > 0]; };
+  const back = [], spot = (k) => { const R = hw[k], o = off ? off[k] : 0, x = X[k] + NX[k] * o, y = Y[k] + NY[k] * o, m = Math.max(10, Math.min(28, Math.ceil(2 * R + 8))), a0 = Math.atan2(NY[k], NX[k]); /* from the left side round the front and back to it: the way the outline goes */
+    for (let q = 1; q <= m; q++) { const a = a0 - 2 * Math.PI * q / m; out.push(x + R * Math.cos(a), y + R * Math.sin(a)); } };
+  const flat0 = !F.closed && !(caps & 1), flat1 = !F.closed && !(caps & 2), clear = (k) => !(flat0 && (X[k] - X[0]) ** 2 + (Y[k] - Y[0]) ** 2 < hw[k] * hw[k]) && !(flat1 && (X[k] - X[n - 1]) ** 2 + (Y[k] - Y[n - 1]) ** 2 < hw[k] * hw[k]);
+  let px = Infinity, py = 0; // back: folds on the right side, for the way back; px, py: the last spot
+  const fs = new Array(n); let any = false; for (let k = 0; k < n - 1; k++) if ((fs[k] = fold(k))) any = true;
+  if (!any) return ribbon(F, hw, off, caps); // (nearly every stroke)
+  for (let k = 0; k < n; k++) { out.push(LX[k], LY[k]); const f = fs[k]; if (!f) continue;
+    if (!((X[k] - px) ** 2 + (Y[k] - py) ** 2 < 0.02 * hw[k] * hw[k]) && clear(k)) { spot(k); px = X[k]; py = Y[k]; }
+    if (f[2]) for (let q = 0; q < 2; q++) out.push(f[0], f[1], LX[k + 1], LY[k + 1], LX[k], LY[k]); else back[k] = f; }
+  if (!F.closed && caps & 2) cap(out, X[n - 1], Y[n - 1], NX[n - 1], NY[n - 1], hw[n - 1], off ? off[n - 1] : 0, 1);
+  for (let k = n - 1; k >= 0; k--) { out.push(RX[k], RY[k]); const f = k > 0 && back[k - 1]; if (f) for (let q = 0; q < 2; q++) out.push(f[0], f[1], RX[k - 1], RY[k - 1], RX[k], RY[k]); }
+  if (!F.closed && caps & 1) cap(out, X[0], Y[0], NX[0], NY[0], hw[0], off ? off[0] : 0, -1);
+  return out;
+}
 function cap(out, x, y, nx, ny, r, o, dir) { // half circle from the left side round the end to the right side
   const cx = x + nx * o, cy = y + ny * o, a0 = Math.atan2(ny, nx), m = Math.max(3, Math.min(16, Math.ceil(r * 2)));
   const start = dir > 0 ? a0 : a0 + Math.PI; // end cap: left → round the front → right; start cap: right → round the back → left (same turning, so the outline never crosses itself)
@@ -482,7 +509,7 @@ const taper = (u, F, len) => F.closed ? 1 : Math.min(1, Math.sqrt(Math.max(0, Ma
 // to cut it at, so the two passes are separate pieces and overlap (and darken) like two strokes would. Two
 // samples overlap when they are closer than reach but more than 3 widths apart along the stroke; each such
 // pair needs one cut between them (at the middle), and a cut already there covers it, so few cuts are made.
-function overlapBreaks(F, w, reach) {
+function overlapBreaks(F, w, reach, have = []) { // have: cuts already made (they serve the pairs round them)
   const n = F.n, sp = F.L / Math.max(1, n - 1); if (F.closed || n < 8 || !(sp > 0) || F.L < 4 * w) return [];
   const gap = Math.ceil(3 * w / sp), cs = Math.max(reach, 1e-6), grid = new Map(), ck = (gx, gy) => (gx + 1048576) * 4194304 + (gy + 1048576); // a cell's key as a number (exact: cells within ±2²⁰)
   for (let k = 0; k < n; k++) { const kk = ck(Math.floor(F.X[k] / cs), Math.floor(F.Y[k] / cs)); (grid.get(kk) || grid.set(kk, []).get(kk)).push(k); }
@@ -497,7 +524,7 @@ function overlapBreaks(F, w, reach) {
     if (jm < Infinity) pairs.push([i, jm]); }
   if (!pairs.length) return [];
   pairs.sort((p, q) => (p[1] - p[0]) - (q[1] - q[0])); // the tightest loops first: their cut also serves the wider ones round them
-  const cuts = [];
+  const cuts = have.slice();
   for (const [i, j] of pairs) if (!cuts.some((c) => c > i && c < j)) cuts.push(Math.round((i + j) / 2));
   return cuts.sort((a, b) => a - b);
 }
@@ -510,9 +537,18 @@ function reversalCuts(F, w) { // where the stroke turns straight back on itself
     out.push(kt); last = Math.max(km, kt); k = last; }
   return out;
 }
-function reversalLegs(F, w, reach = 0.85 * w) { // → [[k0, k1, startsAtTurn, endsAtTurn]…] (none: the stroke is one piece)
+// The turns of a soft spray: only the sharp ones. A round bend (its arms a third of a width apart or more) is sprayed
+// round in one go — cut there, its two round ends laid over each other made a dark blob
+function airTurns(F, w) {
+  const n = F.n, d = Math.max(1, Math.round(0.4 * w / Math.max(F.L / Math.max(1, n - 1), 1e-6)));
+  return reversalCuts(F, w).filter((k) => { const a = Math.max(0, k - d), b = Math.min(n - 1, k + d); return Math.hypot(F.X[a] - F.X[b], F.Y[a] - F.Y[b]) < 0.33 * w; });
+}
+function reversalLegs(F, w, reach = 0.85 * w, air = false) { // → [[k0, k1, startsAtTurn, endsAtTurn]…] (none: the stroke is one piece)
   const legs = []; if (F.closed) return legs;
-  const n = F.n, rv = new Set(reversalCuts(F, w)), cut = new Set([...overlapBreaks(F, w, reach), ...rv]);
+  // air (the soft sprays): the turns come first — a cut that only keeps two passes apart fell a few samples before the tip
+  // of a tight turn, the turn itself was then too close to it and dropped, and the sides fanned out into spikes there
+  const n = F.n, rv = new Set(air ? airTurns(F, w) : reversalCuts(F, w));
+  const cut = new Set([...overlapBreaks(F, w, reach, air ? [...rv] : []), ...rv]);
   let k0 = 0; for (const c of [...cut].sort((a, b) => a - b)) if (c - k0 >= 8 && n - 1 - c >= 8) { legs.push([k0, c]); k0 = c; }
   if (legs.length) legs.push([k0, n - 1]);
   // a pass that hardly goes anywhere (the pen hovering, jittering back and forth where it turns): part of the pass
@@ -1114,7 +1150,7 @@ function brushParts(s, b) {
     // where j layers are needed for a Gaussian of the local strength — D · p · e^(−2 (r/R)²) = 1 − (1 − a)^j — so where
     // the pen is light the outer layers shrink and the inner ones vanish; the spray fades smoothly to nothing
     const N = 40, soft = Math.max(0, Math.min(1, b.soft ?? 1)), D = Math.max(0.02, Math.min(0.995, b.dens ?? 0.65)), R = w / 2;
-    const legs = F.sec ? [] : reversalLegs(F, w, 1.1 * w); // (found before the sides are steadied: that hides the turns. A stretch: its passes build up anyway, laid one after another)
+    const legs = F.sec ? [] : reversalLegs(F, w, 1.1 * w, true); // (found before the sides are steadied: that hides the turns. A stretch: its passes build up anyway, laid one after another)
     if (!F.closed) steadyNormals(F, 0.3 * w, F.sec && F.sec.a, F.sec && F.sec.noEnd); // (a resting, jittering pen: no wedges)
     const pAt = (b.ps || b.po) && pr ? (u) => 0.12 + 0.88 * profileAt(pr, u) : () => 1; // pressure → strength
     const dw = b.dw || [0, 0], L = F.L, spd = (u) => (b.sa ? 0.55 + 0.45 * Math.max(0, Math.min(1, (profileAt(b.sa, u) - 0.45) / 0.55)) : 1); // a quick pass sprays less
@@ -1151,7 +1187,8 @@ function brushParts(s, b) {
       hR[k] = R * (pd ? 1.35 - 0.75 * pp(u) : pr ? 0.8 + 0.2 * profileAt(pr, u) : 1) * (tlt ? 1 + 0.6 * tlt(u) : 1) * (PZ.length ? 1 + 0.25 * pzK(u) : 1) * wav(u, 0);
       str[k] = (pd ? 0.3 + 0.7 * pp(u) : pAt(u)) * spd(u) * rest(u) * (tlt ? 1 - 0.3 * tlt(u) : 1) * flick(u) * (PZ.length ? 1 + 0.5 * pzK(u) : 1) * wav(u, 7) * trig(u);
       softK[k] = Math.max(0, Math.min(1, soft * (pd ? 0.55 + 0.45 * (1 - pp(u)) : 1))); // close: a sharper edge
-      if (lean) { const t = tlt(u), x = profileAt(b.tx, u), y = profileAt(b.ty, u), l = Math.hypot(x, y) || 1; lean[k] = t * (x * F.NX[k] + y * F.NY[k]) / l; } }; // lean: across the stroke, ±1
+      if (lean) { const t = tlt(u), x = profileAt(b.tx, u), y = profileAt(b.ty, u), l = Math.hypot(x, y) || 1; lean[k] = [t * x / l, t * y / l]; } };
+    const leanOn = (G, h, k0) => lean && h.map((v, i) => { const q = lean[k0 + i]; return q ? v * 0.45 * (q[0] * G.NX[i] + q[1] * G.NY[i]) : 0; }); // how far each layer leans over to the side, by the sides of the piece it is on (near a turn a pass has its own) // lean: across the stroke, ±1
     const ok = (k) => { if (hR[k] === undefined) at(k); return k; }; // a sample's values, worked out when first asked for
     if (KS) for (const k of KS) at(k); else for (let k = 0; k < F.n; k++) at(k);
     const bandsW = (hwAt, alphaAt, base, extra) => win ? win.flatMap(([a, z]) => z - a < 1 ? [] : bandParts(subFrame(F, a, z), Array.from({ length: z - a + 1 }, (_, i) => hwAt(a + i)), null, alphaAt, base, extra, (a === 0 ? 1 : 0) | (z === F.n - 1 ? 2 : 0))) : bandParts(F, Array.from({ length: F.n }, (_, k) => hwAt(k)), null, alphaAt, base, extra, capS); // bands along the stroke (near the part drawn again)
@@ -1169,9 +1206,9 @@ function brushParts(s, b) {
     const grT = Math.round(N * 0.45), tone = (j, al) => (j <= grT ? al * MIST_COV / grC : al);
     // a layer only where it has a width: the hairline that joined its pieces (where the spray is too faint for it) swelled
     // into tiny dots along the middle when the outline was thinned (slimPath) — so each piece gets its own shape
-    const pieces = (G, h, o, cp) => { const n = h.length; if (G.closed || h.every((v) => v > 0.02)) return [ribbon(G, h, o, cp)]; const out = [];
+    const pieces = (G, h, o, cp) => { const n = h.length; if (G.closed || h.every((v) => v > 0.02)) return [bendRibbon(G, h, o, cp)]; const out = [];
       for (let a = 0; a < n; a++) { if (h[a] <= 0.02) continue; let z = a; while (z + 1 < n && h[z + 1] > 0.02) z++; const i = Math.max(0, a - 1), e = Math.min(n, z + 2), q = (v) => v.slice(i, e);
-        out.push(ribbon({ X: q(G.X), Y: q(G.Y), NX: q(G.NX), NY: q(G.NY), n: e - i, closed: false }, q(h), o && q(o), (i === 0 ? cp & 1 : 0) | (e === n ? cp & 2 : 0))); a = z; }
+        out.push(bendRibbon({ X: q(G.X), Y: q(G.Y), NX: q(G.NX), NY: q(G.NY), n: e - i, closed: false }, q(h), o && q(o), (i === 0 ? cp & 1 : 0) | (e === n ? cp & 2 : 0))); a = z; }
       return out; };
     const c = (j) => D * Math.pow(j / N, 1.35); // the opacity after the j outermost layers: very fine steps in the faint tail (no visible outer edge), finer than before in the flat middle
     // the layers, outermost first: [j, the opacity it reaches out to, its own opacity, laid as dots?]. With b.gt the smooth ones
@@ -1193,18 +1230,18 @@ function brushParts(s, b) {
       const hj = new Array(F.n); let any = false;
       if (win) { for (const k of KS) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; }
         if (!any) break; for (const k of KS) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9)));
-        const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null, ex = dots ? { tex: "mist@" + (j % 8) } : {};
+        const ex = dots ? { tex: "mist@" + (j % 8) } : {};
         const ranges = legs.length ? legsAt(F, legs, j, w).map(([k0, k1, tS, tE]) => [k0, k1, legCaps(F, k0, k1, tS, tE)]) : [[0, F.n - 1, 3]];
         for (const [k0, k1, cp] of ranges) { const polys = [];
-          for (const [a0, z0] of win) { const a = Math.max(a0, k0), z = Math.min(z0, k1); if (z - a < 1) continue; polys.push(ribbon(legFrame(F, a, z, a === k0 && (cp & 1) && a > 0, z === k1 && (cp & 2) && z < F.n - 1, 0.3 * w), hj.slice(a, z + 1), oj && oj.slice(a, z + 1), (a === k0 ? cp & 1 : 0) | (z === k1 ? cp & 2 : 0))); } // flat where the window cuts (off the redrawn part)
+          for (const [a0, z0] of win) { const a = Math.max(a0, k0), z = Math.min(z0, k1); if (z - a < 1) continue; const G = legFrame(F, a, z, a === k0 && (cp & 1) && a > 0, z === k1 && (cp & 2) && z < F.n - 1, 0.3 * w), hG = hj.slice(a, z + 1); polys.push(bendRibbon(G, hG, leanOn(G, hG, a), (a === k0 ? cp & 1 : 0) | (z === k1 ? cp & 2 : 0))); } // flat where the window cuts (off the redrawn part)
           if (polys.length) parts.push({ ...(polys.length === 1 ? { fill: polys[0] } : { fills: polys }), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
         continue; }
       for (let k = 0; k < F.n; k++) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; } /* the radius where the profile reaches the needed opacity */
       if (!any) break; for (let k = 0; k < F.n; k++) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9))); // each layer's edge wanders a hair on its own: no contour lines where the layers end close together
-      const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null; // the cone: each layer shifted towards where the spray points, the outer (fainter) ones more
+      // the cone: each layer shifted towards where the spray points, the outer (fainter) ones more
       const ex = dots ? { tex: "mist@" + (j % 8) } : {}; // grain: the outer layers as dots (see above)
-      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) for (const fill of pieces(legFrame(F, k0, k1, tS, tE, 0.3 * w), hj.slice(k0, k1 + 1), oj && oj.slice(k0, k1 + 1), legCaps(F, k0, k1, tS, tE))) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) });
-      else for (const fill of pieces(F, hj, oj, capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
+      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) { const G = legFrame(F, k0, k1, tS, tE, 0.3 * w), hG = hj.slice(k0, k1 + 1); for (const fill of pieces(G, hG, leanOn(G, hG, k0), legCaps(F, k0, k1, tS, tE))) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); }
+      else for (const fill of pieces(F, hj, leanOn(F, hj, 0), capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
     }
     // overspray: a real airbrush scatters a faint haze of fine droplets beyond the soft edge — a few sparse layers of
     // dots, wider and fainter outwards; held far away (pressure as distance, a light touch) the scatter is wider and denser
@@ -2402,7 +2439,7 @@ function airAcc(a, base, R, S) {
   const L = c[m - 1], nReal = live.pts.length; // what no longer changes: the curve through the points up to the third last (the
   let iS = Math.max(0, 4 * (nReal - 3)); const P0 = A.P0; // ones after it, and the predicted ones, still bend it), and nothing that moved since the last frame
   if (P0) { const n = Math.min(iS, P0.length / 2 - 1); let i = 0; while (i <= n && P0[2 * i] === P[2 * i] && P0[2 * i + 1] === P[2 * i + 1]) i++; iS = Math.min(iS, Math.max(0, i - 1)); } else iS = 0;
-  const tip = 1.5 * w, sT = Math.min(c[Math.min(iS, m - 1)], L - tip), M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12];
+  const tip = 1.5 * w; let sT = Math.min(c[Math.min(iS, m - 1)], L - tip); const M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12];
   const pd = lb.pd && lb.pr, tl = lb.tl && lb.tx, hRm = 0.5 * w * (pd ? 1.35 : 1) * (tl ? 1.6 : 1) * (lb.pz ? 1.375 : 1) * 1.13, pad = Math.max(1.4 * w, hRm * (1 + 0.7 * (pd ? 1.9 : 1)) + (tl ? 0.45 * hRm : 0)) + 4 / view.s;
   const rectOf = (s0, s1) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
@@ -2411,8 +2448,9 @@ function airAcc(a, base, R, S) {
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
-  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of reversalCuts({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab) A.turns.push(pos); } }
+  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab) A.turns.push(pos); } }
   turns.sort((x, y) => x - y);
+  for (let i = turns.length - 1; i >= 0; i--) if (Math.abs(sT - turns[i]) < 0.8 * w) sT = turns[i] - 0.8 * w; // no joint right beside a turn (its sides swing round there: a wedge): the stretch ends well before it, or waits until the pen is well past it
   const paint = (t, s0, s1, noEnd) => { let a = s0; for (const q of turns) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, a === A.s0 ? A.tS : true, true); a = q; } paint1(t, a, s1, noEnd, a === A.s0 ? A.tS : true, false); };
   let D = first ? [0, 0, R.w, R.h] : A.rect;
   if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
