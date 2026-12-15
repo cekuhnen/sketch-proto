@@ -2006,9 +2006,23 @@ function airField(g, s) { // the stroke's whole field, small, for any zoom → {
   fldKept.delete(e); fldKept.add(e); for (const q of fldKept) { if (fldPx <= FLD_ALL || q === e) break; fldKept.delete(q); fldPx -= q.px; q.g._fld = null; } // least recently used go first
   return e;
 }
+// A stretch of the stroke in progress, wide on the screen: its field painted small and laid on scaled up, as the finished
+// stroke's (airField) – filling some 60 wide, soft outlines at the screen's full size took most of a frame. The small
+// picture's points lie on one grid for the whole stroke (from the page's origin, square to the screen also when the canvas
+// is turned: laid on at an angle, single pixels were left out): so the stretches still add up without a seam. → false: not worth it, or its edge too hard
+let airSm = null;
+function airSmall(c, s, g, k) {
+  if (!g.loW || g.clipAll || k * g.loW < 1.6 * FLD_PX || g.parts.some((p) => !p.lo)) return false;
+  const T = c.getTransform(), st = k * g.loW / FLD_PX, ma = T.a / st, mb = T.b / st, mc = T.c / st, md = T.d / st; // st: device px per point of the small picture
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of g.parts) for (const P of p.fills || [p.fill]) for (let i = 0; i < P.length; i += 2) { const x = ma * P[i] + mc * P[i + 1], y = mb * P[i] + md * P[i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (!(x1 >= x0)) return true; const X = Math.floor(x0) - 2, Y = Math.floor(y0) - 2, W = Math.ceil(x1) + 2 - X, H = Math.ceil(y1) + 2 - Y; if (W * H > FLD_MAX) return false;
+  if (!airSm || airSm.canvas.width < W || airSm.canvas.height < H) { const e = document.createElement("canvas"); e.width = Math.ceil(Math.max(W, airSm ? airSm.canvas.width : 0) / 64) * 64; e.height = Math.ceil(Math.max(H, airSm ? airSm.canvas.height : 0) / 64) * 64; airSm = e.getContext("2d"); }
+  const o = airSm; o.setTransform(1, 0, 0, 1, 0, 0); o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, o.canvas.width, o.canvas.height); o.setTransform(ma, mb, mc, md, -X, -Y); airPieces(o, s, g, k / st);
+  c.save(); c.globalAlpha = 1; c.globalCompositeOperation = "lighter"; c.imageSmoothingEnabled = true; c.setTransform(1, 0, 0, 1, T.e, T.f); c.drawImage(o.canvas, 0, 0, W, H, X * st, Y * st, W * st, H * st); c.restore(); return true;
+}
 function airPaint(c, s, g, grp, ng) { // an airbrush stroke onto c (ng: smooth, without its grain)
   const T = c.getTransform(), k = Math.hypot(T.a, T.b) || 1;
-  if (s.secF) { c.save(); airPieces(c, s, g, k); c.restore(); return; } // a stretch of the stroke in progress: the bare field, the grain comes when it is laid on (airLay)
+  if (s.secF) { if (airSmall(c, s, g, k)) return; c.save(); airPieces(c, s, g, k); c.restore(); return; } // a stretch of the stroke in progress: the bare field, the grain comes when it is laid on (airLay)
   const bb = strokeRasterBox(g); if (!bb) return; const dev = (v) => { let a = Infinity, b = Infinity, e = -Infinity, d = -Infinity; for (const [x, y] of [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]]) { const X = T.a * x + T.c * y + T.e, Y = T.b * x + T.d * y + T.f; if (X < a) a = X; if (X > e) e = X; if (Y < b) b = Y; if (Y > d) d = Y; } return [a, b, e, d]; };
   const D = dev(bb), V = s.vis ? dev(s.vis) : D, x0 = Math.max(0, Math.floor(Math.max(D[0], V[0])) - 2), y0 = Math.max(0, Math.floor(Math.max(D[1], V[1])) - 2), w = Math.min(c.canvas.width, Math.ceil(Math.min(D[2], V[2])) + 2) - x0, h = Math.min(c.canvas.height, Math.ceil(Math.min(D[3], V[3])) + 2) - y0;
   if (!(w > 0 && h > 0)) return;
