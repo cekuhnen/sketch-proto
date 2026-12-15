@@ -1961,7 +1961,7 @@ function airTile() { // the thresholds: noise without clumps (neither very fine 
   for (let i = 0; i < n2; i++) im.data[4 * i + 3] = Math.round(255 * Math.min(AIR_G - 1, Math.floor(cnt[q(a[i])] / n2 * AIR_G)) / AIR_G);
   c.putImageData(im, 0, 0); return (airTileCv = cv2);
 }
-const airCvs = []; let airPat = null;
+const airCvs = [], airPats = []; // airPats: the tile as two patterns, used in turn (Safari keeps the first place of a pattern that is moved and used again at once: the symmetry copies got other droplets than their finished strokes)
 const airSet = (w, h) => (w <= 512 && h <= 512 ? 6 : w <= 1400 && h <= 1400 ? 0 : 3); // three sets of three: Safari copies a whole picture where only a part is used, so the small parts drawn again at the pen have small ones
 function airScratch(i, w, h) { // scratch picture i, at least w × h, clipped to that and empty there
   i += airSet(w, h);
@@ -1978,12 +1978,12 @@ function airGrain(src, x0, y0, w, h, M, af, own = false) { // own: src is scratc
     // a droplet is a little stronger (AIR_OPEN) than the spray's full strength, so where the spray is full the droplets nearly
     // run together, with fine specks between them; what passes lay on top of that (the field above q) is smooth
     const q = Math.max(0.05, Math.min(1, (af.q ?? 1) * AIR_OPEN)), copy = (a, b, al = 1) => { a.globalAlpha = al; a.drawImage(b.canvas, 0, 0, w, h, 0, 0, w, h); a.globalAlpha = 1; };
-    const Y = airScratch(1, w, h), Z = airScratch(2, w, h), flat = (a, op, al) => { a.globalCompositeOperation = op; a.fillStyle = `rgba(0,0,0,${al})`; a.fillRect(0, 0, w, h); }; airPat ||= Y.createPattern(airTile(), "repeat");
-    const pat = (sd, e, f) => airPat.setTransform(new DOMMatrix([M.a, M.b, M.c, M.d, e - x0, f - y0]).scaleSelf(sc, sc).rotateSelf(AIR_TURN * 180 / Math.PI).translateSelf(hash01(sd * 2 + 5) * 512, hash01(sd * 2 + 6) * 512)); // each stroke its own droplets, so overlapping sprays build up
+    const Y = airScratch(1, w, h), Z = airScratch(2, w, h), flat = (a, op, al) => { a.globalCompositeOperation = op; a.fillStyle = `rgba(0,0,0,${al})`; a.fillRect(0, 0, w, h); }; for (let i = airPats.length; i < 2; i++) airPats.push(Y.createPattern(airTile(), "repeat"));
+    const pat = (sd, e, f, i = 0) => { airPats[i].setTransform(new DOMMatrix([M.a, M.b, M.c, M.d, e - x0, f - y0]).scaleSelf(sc, sc).rotateSelf(AIR_TURN * 180 / Math.PI).translateSelf(hash01(sd * 2 + 5) * 512, hash01(sd * 2 + 6) * 512)); return airPats[i]; }; // each stroke its own droplets, so overlapping sprays build up
     Z.globalCompositeOperation = "lighter"; for (let v = 1 / q; v > 1e-3; v--) copy(Z, X, Math.min(1, v)); // the field as a share of q, at most 1
     flat(Y, "source-over", 1); Y.globalCompositeOperation = "destination-out"; copy(Y, Z); // 1 − that
     Y.globalCompositeOperation = "lighter"; // + threshold
-    if (af.cells) for (const q of af.cells) { pat(q.seed | 0, q.e, q.f); Y.fillStyle = airPat; Y.fillRect(q.X, q.Y, q.w, q.h); } /* (a sheet of parts, each with its own seed and place) */ else { pat(af.seed | 0, M.e, M.f); Y.fillStyle = airPat; Y.fillRect(0, 0, w, h); }
+    if (af.cells) for (const [i, q] of af.cells.entries()) { Y.fillStyle = pat(q.seed | 0, q.e, q.f, i & 1); Y.fillRect(q.X, q.Y, q.w, q.h); } /* (a sheet of parts, each with its own seed and place) */ else { Y.fillStyle = pat(af.seed | 0, M.e, M.f); Y.fillRect(0, 0, w, h); }
     flat(Z, "source-over", 1); Z.globalCompositeOperation = "destination-out"; copy(Z, Y); // share − threshold, where above 0
     Z.globalCompositeOperation = "lighter"; for (let i = 1; i < AIR_G; i *= 2) copy(Z, Z); // × AIR_G: the droplets
     const over = q < 1 && af.over !== false; // (over false: no passes on top of each other here, nothing above q)
@@ -2625,12 +2625,12 @@ function airAcc(a, base, R, S) {
   for (let i = turns.length - 1; i >= 0; i--) if (Math.abs(sT - turns[i]) < 0.8 * w) sT = turns[i] - 0.8 * w; // no joint right beside a turn (its sides swing round there: a wedge): the stretch ends well before it, or waits until the pen is well past it
   // no joint inside a tight bend either: both stretches would paint where their edges cross (a dark wedge, gone on lift).
   // Back to the last place that is clear of the stroke 3 widths before and after it — or wait for one, up to 7 widths
-  // (big on the screen: less, the part drawn again every frame would get slow)
+  // (big on the screen, or with many symmetry copies: less, the part drawn again every frame would get slow)
   if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { const lim = A.s0 + Math.max(0.5 * w, 6 / view.s), Fj = steadyNormals(secFrame(P, Math.max(h, 0.06 * w), Math.max(0, lim - 3 * w), L, false), 0.3 * w), hj = 0.62 * w, dj = Fj.Ls / Math.max(1, Fj.n - 1), u0 = Fj.U[0] * L, reach = Math.ceil(3 * w / dj);
     const cross = (i, j) => { const ax = Fj.NX[i], ay = Fj.NY[i], bx = Fj.NX[j], by = Fj.NY[j], d = ax * by - ay * bx; if (Math.abs(d) < 1e-6) return false; const ex = Fj.X[j] - Fj.X[i], ey = Fj.Y[j] - Fj.Y[i]; return Math.abs((ex * by - ey * bx) / d) < hj && Math.abs((ex * ay - ey * ax) / d) < hj; };
     const clear = (i) => { for (let j = Math.max(0, i - reach), e = Math.min(Fj.n - 1, i + reach); j <= e; j += 2) if (Math.abs(j - i) > 1 && cross(i, j)) return false; return true; };
     const at = (q) => Math.max(0, Math.min(Fj.n - 1, Math.round((q - u0) / dj))), ok = (q) => !turns.some((z) => Math.abs(q - z) < 0.8 * w) && clear(at(q)) && clear(at(q - AIR_JOIN * w)) && clear(at(q + AIR_JOIN * w));
-    let q = sT; while (q >= lim && !ok(q)) q -= 0.12 * w; if (q >= lim) sT = q; else if (L - A.s0 < Math.max(M.length > 1 ? 0 : 2.5, Math.min(7, 360 / (w * view.s * M.length))) * w) sT = A.s0; }
+    let q = sT; while (q >= lim && !ok(q)) q -= 0.12 * w; if (q >= lim) sT = q; else if (L - A.s0 < Math.max(M.length > 1 ? 0 : 2.5, Math.min(7, 360 / (w * view.s * (M.length === 2 ? Math.max(1, Math.min(2, w * view.s / 60)) : M.length)))) * w) sT = A.s0; }
   // and where a pass lies beside or over an earlier one of the same stretch (a U-turn, a coil): cut as the finished stroke
   // is, or the two counted as one there (a pale gap between them while drawing)
   const marks = turns.map((q) => [q, true]);
