@@ -1691,11 +1691,13 @@ let rasterStaleF = -1; /* the frame (rasterFrame) that last drew a kept picture 
 // Strokes painted from scratch in such a frame — no picture that can be scaled (zooming out from close up, where only
 // a part was kept), or no room for one — are airbrushed without their grain (rasterNG: about half the work, the same
 // tone): as a stand-in picture (e.ng) that takes its turn to be made again with grain, or, with no room, straight onto
-// the screen; then one unhurried frame (rasterFinal, 0.35 s after the last such frame) paints those with their grain.
+// the screen; then one unhurried frame (rasterFinal, 0.5 s after the last such frame) paints those with their grain.
 // Only between a move of the view and that frame (rasterWait): any other redraw — an undo, a layer switched off —
 // paints such strokes with their grain at once, as before, so the grain never blinks off while the view is still.
+let rasterRestT = 0, rasterFullF = 0; /* rasterFullF: the last frame drawn whole */
+const rasterRest = () => { clearTimeout(rasterRestT); rasterRestT = setTimeout(() => { if (isPanning()) return rasterRest(); if (rasterStaleF >= rasterFullF) draw(); }, 320); }; // (fingers still down: after they lift)
 let rasterDirectNG = false, rasterFinal = false, rasterFinalT = 0, rasterWait = false;
-const rasterFinalLater = () => { clearTimeout(rasterFinalT); rasterFinalT = setTimeout(() => { rasterFinalT = 0; rasterFinal = true; draw(); }, 350); };
+const rasterFinalLater = () => { clearTimeout(rasterFinalT); rasterFinalT = setTimeout(() => { rasterFinalT = 0; rasterFinal = true; draw(); }, 500); };
 const rasterMore = () => { if (!rasterMoreT) rasterMoreT = setTimeout(() => { rasterMoreT = 0; draw(); }, 0); };
 const outlineIds = new WeakMap(); let outlineUid = 0;
 const outlineId = (o) => { let i = outlineIds.get(o); if (i == null) outlineIds.set(o, (i = ++outlineUid)); return i; };
@@ -1722,9 +1724,13 @@ function drawStrokeRaster(c, s, b, cp, wr, g, grp = 0, op = null) { // → true 
   let bb = bb0, W = Math.ceil((bb[2] - bb[0]) * k) + 4, H = Math.ceil((bb[3] - bb[1]) * k) + 4, part = null;
   if (W * H > LIM || W > 4096 || H > 4096) { part = cut(bb0, viewW(0)); if (!(part[2] > part[0] && part[3] > part[1])) return true; // (none of it on screen)
     bb = cut(bb0, viewW(0.12)); W = Math.ceil((bb[2] - bb[0]) * k) + 4; H = Math.ceil((bb[3] - bb[1]) * k) + 4; if (W * H > LIM || W > 4096 || H > 4096) { BENCH.why = `too big ${W}×${H}`; return false; } }
-  const now = performance.now(); if (Math.abs(k / (strokeRasterK || k) - 1) > 1e-3) { strokeRasterZoomT = now; setTimeout(() => draw(), 320); } strokeRasterK = k;
+  const now = performance.now(); if (!ovPass) { if (Math.abs(k / (strokeRasterK || k) - 1) > 1e-3) { strokeRasterZoomT = now; rasterRest(); } strokeRasterK = k; } // (one redraw after the last change of zoom, and only if something is still shown scaled)
   const sig = (grp || 0) + "|" + s.color + "|" + (g.parts.some((p) => p.color === "paper") ? paperColor() : "") + "|" + (paperReact() ? paperTex.kind : "") + "|" + (wr ? [wr.others, wr.earlier, wr.pEarlier].map((A) => (A || []).map(outlineId).join(",")).join("/") : "");
-  let e = strokeRaster.get(g); const zooming = now - strokeRasterZoomT < 300 || isPanning();
+  let e = strokeRaster.get(g);
+  if (ovPass) { // painting the overview: the kept picture at whatever zoom, if it is the whole stroke; otherwise painted by the caller, the airbrush without grain. Nothing is kept or let go
+    if (e && e.sig === sig && (!e.bb || e.bb === bb0)) { c.save(); if (!op) c.globalAlpha = 1; c.globalCompositeOperation = op || g.comp || "source-over"; c.drawImage(e.cv, e.x, e.y, e.w, e.h); c.restore(); return true; }
+    rasterDirectNG = !!b && b.kind === "airbrush"; return false; }
+  const zooming = now - strokeRasterZoomT < 300 || isPanning();
   const holds = !e || !e.bb || (part ? part[0] >= e.bb[0] && part[1] >= e.bb[1] && part[2] <= e.bb[2] && part[3] <= e.bb[3] : e.bb === bb0); // (a kept part still covers what is on screen)
   const usable = !!e && e.sig === sig && holds && e.k / k > 0.05 && e.k / k < 20, fresh = usable && !e.ng && Math.abs(e.k / k - 1) < 1e-3; // usable: the stroke as it is, at another zoom (or without its grain)
   const spent = rasterSlice && rasterSlice.n > 0 && (rasterSlice.ms >= RASTER_SLICE.ms || rasterSlice.px >= RASTER_SLICE.px); // this frame has made its share of new pictures
@@ -2515,6 +2521,7 @@ function drawLayersCached(px, hoverOnly) { // → true when the backdrop and lay
   }
   if (!live && hoverOnly && snap && snap.full && snap.vk === vk) { show(snap.full); return true; }
   // everything again; without a gesture in progress, keep the pictures for hovering and the next stroke
+  navWholeF = rasterFrame;
   drawBackdrop(px); screenXf(ctx);
   if (live || isPanning()) { renderLayers(ctx, R, true); screenXf(ctx); snap = null; return true; }
   if (ok) { renderLayers(ctx, R, false, layers.slice(0, i + 1)); screenXf(ctx); snapCopy("below"); above(); snap = { ...snapState(vk), below: snapPool.below, full: fullOf(snapPool.below), stale: rasterStaleF === rasterFrame }; }
@@ -2528,31 +2535,75 @@ function draw() {
 // ── Smooth pan & zoom (Preferences, on by default) ── A big drawing can take hundreds of milliseconds to draw on an
 // iPad Pro's full-resolution screen, and panning or pinching used to draw all of it again every frame. Instead, the
 // finished picture (paper, layers, dimensions and texts — not the handles and overlays) is kept after each redraw, and
-// while the view moves it is moved / scaled / turned to match (one copy a frame); ~0.22 s after the view stops it is
-// drawn sharp again. Areas that come into view during the move show plain paper until then. Not while drawing, editing
-// a mask, or when anything in the drawing changed since the picture was taken.
+// while the view moves it is moved / scaled / turned to match (one copy a frame); ~0.22 s (a heavy drawing: up to 0.45) after the view stops it is
+// drawn sharp again. Not while drawing, editing a mask, or when anything in the drawing changed since the picture was
+// taken. Only a light drawing is still drawn whole in every moving frame (navLight). A heavier one used to be drawn
+// whole now and then during the move, so that areas coming into view filled in: each a hitch of 100 ms and more in the
+// middle of a pinch. Now those areas come from the overview (navOv): a picture of the whole drawing, kept beside the sharp one.
 let navPic = null, navTimer = 0, navLastV = null, navMoved = false, navFullMs = 30; /* navFullMs: what a whole frame costs while the view moves (measured) */
 const navOn = () => prefs.fastNav !== false;
 const navKey = () => `${docVer}|${sceneVer}|${undo.length}|${redo.length}|${snapLayersKey()}|${cv.width}|${cv.height}|${paperColor()}|${paperTex ? paperTex.kind + paperTex.k + paperTex.over : ""}|${liteOn()}|${dims.length}|${texts.length}|${active}|${tool}`;
 const viewMat = (v, dpr) => { const k = dpr * v.s, co = Math.cos(v.r || 0), si = Math.sin(v.r || 0); return new DOMMatrix([k * co, k * si, -k * si, k * co, dpr * v.x, dpr * v.y]); };
-// What a whole frame cost: the script's time, or — when the next frame could only start much later — that wait. The
-// browser paints after the script returns (Safari: in another process), so a drawing whose script takes 5 ms can
-// still take 150 ms a frame; measured by the script alone it counted as light and was drawn whole in every frame.
-let navPend = null;
-function navCost() { const p = navPend; if (!p) return; navPend = null; const gap = performance.now() - p.t, d = gap > 34 && gap < 400 ? Math.max(p.d, gap) : p.d; navFullMs = d < navFullMs ? (navFullMs + 3 * d) / 4 : (navFullMs + d) / 2; } /* (quick to learn a drawing is light) */
-function navFrame() { // → true when the moving view was drawn from the kept picture
-  navCost();
+// What a whole frame cost: the script's time, or — when the screen fell behind — what it waited for. The browser paints
+// after the script returns (Safari: in another process), so a drawing whose script takes 5 ms can still take 150 ms a
+// frame. Measured over the two screen frames after it: on time they are two ticks away (navTick: the screen's own
+// pace, 8.3 ms on an iPad Pro, 16.7 on most others); what goes beyond that is painting.
+let navTick = 16.7, navProbe = 0, navWholeF = -1, navCostN = 0; /* navWholeF: the last frame that painted every layer (not one shown from kept pictures: that says nothing); navCostN: the undo steps when it was measured */
+function navCost(t0, d) {
+  const id = ++navProbe; navCostN = undo.length; requestAnimationFrame(() => { const t1 = performance.now(); requestAnimationFrame(() => { const t2 = performance.now(), g = t2 - t1;
+    if (g > 4 && g < 40) navTick = g < navTick ? g : Math.min(34, navTick + 0.02 * (g - navTick)); // (the shortest seen, forgotten slowly)
+    if (id !== navProbe && !navMoved) return; // (at rest: only the last of a run of frames counts)
+    const over = t2 - t0 - 2 * navTick, c = over > 0.4 * navTick && over < 1500 ? Math.max(d, over + navTick) : d; navFullMs = c > navFullMs ? c : (navFullMs + c) / 2; }); });
+}
+const navLight = () => navFullMs < Math.max(5, 0.65 * navTick) && Math.abs(undo.length - navCostN) < 8; // drawn whole it still keeps the screen's pace
+// The overview: the whole drawing in one picture of the screen's size, shown under the sharp one where that does not
+// reach (zooming out, panning). Either the last sharp picture that had all of the drawing in it, kept when a newer one takes
+// its place (zoomed in from the full view: no work at all), or painted when nothing has happened for a moment after an edit
+// or a zoom (navOvMake): layer by layer, from the kept stroke pictures where there are any, the airbrush without grain.
+let navOv = null, navOvT = 0, navBox = null, ovPass = false;
+const navOvKey = () => `${docVer}|${sceneVer}|${undo.length}|${redo.length}|${snapLayersKey()}|${paperColor()}|${liteOn()}|${dims.length}|${texts.length}`;
+function navBoxOf(key) { if (!navBox || navBox.key !== key) { let b = null; try { b = contentBox(); } catch {} navBox = { key, b }; } return navBox.b; } // the drawing's bounds (null: empty)
+const navHolds = (v, b) => { if (!b) return true; const r = window.devicePixelRatio || 1, W = cv.width / r, H = cv.height / r; return [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].every(([x, y]) => { const q = w2s(x, y, v); return q[0] >= -1 && q[1] >= -1 && q[0] <= W + 1 && q[1] <= H + 1; }); }; // all of it on a screen showing view v
+const navInside = (v, u) => { const r = window.devicePixelRatio || 1, W = cv.width / r, H = cv.height / r; return [[0, 0], [W, 0], [W, H], [0, H]].every(([x, y]) => { const w = toWorld(x, y, v), q = w2s(w[0], w[1], u); return q[0] >= -1 && q[1] >= -1 && q[0] <= W + 1 && q[1] <= H + 1; }); }; // a screen showing v lies wholly in the picture taken at u
+const navIdle = () => !live && !maskEdit && !textEd && !pointers.size && !isPanning() && !drawQueued && !document.hidden;
+function navOvLater(ms = 700) { clearTimeout(navOvT); navOvT = setTimeout(() => { navOvT = 0; if (!navOn() || navLight()) return; if (!navIdle()) return navOvLater(); navOvMake(); }, ms); }
+function navOvMake() {
+  const key = navOvKey(), b = navBoxOf(key); if (!b || (navOv && navOv.key === key && navOv.cv.width === cv.width && navOv.cv.height === cv.height) || (navPic && navPic.key === navKey() && navHolds(navPic.v, b))) return; // (there is one, or the sharp picture has it all)
+  const W = cv.width, H = cv.height, r = window.devicePixelRatio || 1, v = { s: Math.min(W / r / Math.max(b[2] - b[0], 1e-6), H / r / Math.max(b[3] - b[1], 1e-6)) * 0.94, x: 0, y: 0, r: 0 };
+  v.x = W / r / 2 - v.s * (b[0] + b[2]) / 2; v.y = H / r / 2 - v.s * (b[1] + b[3]) / 2;
+  const c = document.createElement("canvas"); c.width = W; c.height = H; const o = c.getContext("2d"), R = { v, r, lc: lctx, mc: mctx, w: W, h: H };
+  let i = 0; const stop = () => { c.width = c.height = 0; navOvLater(); };
+  const step = () => { // a layer (or a group) at a time, so that a pen or finger coming down never waits for all of it
+    if (!navIdle() || navOvKey() !== key || cv.width !== W || cv.height !== H) return stop();
+    const t0 = performance.now(); ovPass = true;
+    try { while (i < layers.length && performance.now() - t0 < 8) { let j = i + 1; if (layers[i].g) while (j < layers.length && layers[j].g === layers[i].g) j++; screenXf(o); renderLayers(o, R, false, layers.slice(i, j)); i = j; } }
+    catch { navOv = null; return; } finally { ovPass = false; screenXf(o); }
+    if (i < layers.length) return void setTimeout(step, 12);
+    try { worldXf(o, R); drawDims(o, 1 / v.s, -1); drawTexts(o, 1 / v.s, -1, -1); } catch {} screenXf(o);
+    navOv = { cv: c, v, key }; };
+  step();
+}
+function navFrame() { if (navFrame0()) return true; clearTimeout(navTimer); navTimer = 0; return false; } // (drawn whole now: no need to do it again for the rest)
+function navFrame0() { // → true when the moving view was drawn from the kept picture
   const v = { x: view.x, y: view.y, s: view.s, r: view.r || 0 }, L = navLastV, moved = !!L && (v.x !== L.x || v.y !== L.y || v.s !== L.s || v.r !== L.r); navLastV = v; navMoved = moved; if (moved) rasterWait = true; /* (see rasterWait) */
-  if (!moved || !navOn() || !navPic || live || maskEdit || navPic.key !== navKey()) return false;
-  if (navFullMs < 12 || performance.now() - navPic.t > Math.min(600, Math.max(150, 5 * navFullMs))) return false; /* a light drawing: drawn whole every frame (nothing comes into view empty); a heavy one: whole now and then while it moves, so what came into view fills in */
-  const dpr = window.devicePixelRatio || 1;
-  ctx.setTransform(viewMat(v, dpr).multiply(viewMat(navPic.v, dpr).inverse())); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.drawImage(navPic.cv, 0, 0); screenXf(ctx);
-  clearTimeout(navTimer); navTimer = setTimeout(() => { navTimer = 0; snapDirty = true; draw(); }, 220); // sharp again once the view rests
+  if (!(moved || navTimer) || !navOn() || !navPic || /* (navTimer: not moved since the last frame but not at rest yet — fingers still for a moment in the middle of a pinch) */ live || maskEdit || navPic.key !== navKey()) return false;
+  if (navLight()) return false; // (drawn whole every frame: always sharp)
+  const age = performance.now() - navPic.t;
+  const dpr = window.devicePixelRatio || 1, at = (P) => { ctx.setTransform(viewMat(v, dpr).multiply(viewMat(P.v, dpr).inverse())); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.drawImage(P.cv, 0, 0); };
+  if (!navInside(v, navPic.v)) { // some of the screen lies outside the picture
+    const key = navOvKey(), b = navBoxOf(key), ov = navOv && navOv.key === key ? navOv : null;
+    if (!ov && !navHolds(navPic.v, b) && age > Math.min(600, Math.max(150, 5 * navFullMs))) return false; // there is more of the drawing than the picture has, and no overview yet (just edited): drawn whole now and then
+    if (artboards.length || cgrid.type !== "off" || (paperTex && !paperTex.over)) { drawBackdrop(1 / v.s); screenXf(ctx); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; }
+    if (ov) at(ov); }
+  at(navPic); screenXf(ctx);
+  if (moved) { clearTimeout(navTimer); navTimer = setTimeout(() => { navTimer = 0; snapDirty = true; draw(); }, Math.min(450, (pointers.size > 1 ? 350 : 220) + (navFullMs > 40 ? 2 * navFullMs : 0))); } // sharp again once the view rests (fingers still down, or a heavy drawing: a little later — zooming in several short pinches, the next one would have to wait for it)
   return true;
 }
 function navCapture() { // keep the picture just drawn (before the overlays)
   if (!navOn() || live || maskEdit) return;
   const key = navKey(), v = navLastV; if (navPic && navPic.key === key && v && navPic.v.x === v.x && navPic.v.y === v.y && navPic.v.s === v.s && navPic.v.r === v.r) return; // the same picture
+  navOvLater();
+  if (navPic && navPic.key === key && navPic.cv.width === cv.width && !navLight()) { const ok = navOvKey(), bx = navBoxOf(ok); if (bx && !navHolds(v || view, bx) && navHolds(navPic.v, bx) && !(navOv && navOv.key === ok && navOv.v.s >= navPic.v.s)) { const old = navOv; navOv = { cv: navPic.cv, v: navPic.v, key: ok }; navPic = old && old.cv.width === cv.width ? { cv: old.cv } : null; } } // the picture being replaced had all of the drawing in it: the overview
   let c = navPic && navPic.cv; if (!c || c.width !== cv.width || c.height !== cv.height) { c = document.createElement("canvas"); c.width = cv.width; c.height = cv.height; }
   const x = c.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = "copy"; x.drawImage(cv, 0, 0); x.globalCompositeOperation = "source-over";
   navPic = { cv: c, v: { ...(v || { x: view.x, y: view.y, s: view.s, r: view.r || 0 }) }, key, t: performance.now() };
@@ -2593,7 +2644,7 @@ function drawNow() {
   const brushOp = live && (live.kind === "maskbrush" || live.kind === "maskgrad") ? live.op : null;
   const hoverOnly = !snapDirty; snapDirty = false;
   if (!navFrame()) { // smooth pan & zoom: while the view moves, the last finished picture, moved and scaled (see navFrame)
-    const tFull = performance.now();
+    const tFull = performance.now(); if (!hoverOnly) rasterFullF = rasterFrame;
     if (navMoved) { rasterFinal = false; rasterWait = true; } const fin = rasterFinal; rasterFinal = false; /* fin: the unhurried frame after a rest (see rasterFinalLater); a view that moved on has cancelled it */
     rasterSlice = live || fin ? null : { ms: 0, px: 0, n: 0 }; /* kept stroke pictures: a few new ones a frame (see RASTER_SLICE); all of them under a stroke, which is drawn onto this picture */
     try { if (!dragLayers() && !shapePreview(px) && !drawLayersCached(px, hoverOnly)) { drawBackdrop(px); screenXf(ctx); renderLayers(ctx, SCREEN(), true); } } finally { rasterSlice = null; if (fin || (!navMoved && rasterStaleF !== rasterFrame)) rasterWait = false; }
@@ -2601,7 +2652,7 @@ function drawNow() {
     if (textEd) textEdStyle(); // the editor follows pan / zoom
     if (paperTex && paperTex.over) { worldXf(ctx); const [vx0, vy0, vx1, vy1] = viewBox(SCREEN()); paperTexDraw(ctx, paperRects(vx0, vy0, vx1, vy1), view.s * (window.devicePixelRatio || 1)); } // through the drawing
     navCapture();
-    navPend = navMoved ? { t: tFull, d: performance.now() - tFull } : null; // what a whole frame costs while moving: worked out when the next frame starts (navCost)
+    if (!live && navWholeF === rasterFrame) navCost(tFull, performance.now() - tFull); // what a whole frame costs
   } else if (textEd) textEdStyle();
 
   // Mask editing: red tint where the active layer is hidden (quick-mask style), brush outline.
