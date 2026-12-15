@@ -1162,15 +1162,38 @@ function brushParts(s, b) {
     // fine spray grain (b.gr, 0…1; true = 0.45): the droplets show where the spray thins out — the outer, faint layers are
     // laid as fine dots (each its own turn of the dot pattern, so stacked ones average out towards the middle), while
     // the dense middle, where the droplets run together, stays a smooth film. More grain: the dots reach further in
-    const grA = b.gr === true ? 0.45 : Math.max(0, Math.min(1, +b.gr || 0)), grJ = grA > 0 ? Math.round(N * (0.18 + 0.6 * grA)) : 0, grC = 0.62; // grC: the dots' coverage, made up in their strength
+    const grA = b.gr === true ? 0.45 : Math.max(0, Math.min(1, +b.gr || 0)), grE = !!b.gt, grJ = grE && grA < 0.45 ? Math.round(N * grA) : grA > 0 ? Math.round(N * (0.18 + 0.6 * grA)) : 0, grC = 0.62; // grC: the dots' coverage, made up in their strength
+    // even tone (b.gt, strokes since 2026-12-15): the dots really cover about a quarter (MIST_COV), not grC, so a grainy
+    // stroke came out lighter than a smooth one. With b.gt every grain has the tone of the usual 45 %: its outer layers
+    // (up to grT) at the dots' true strength, dots further in made up for what they cover. Without it: as it always was
+    const grT = Math.round(N * 0.45), tone = (j, al) => (j <= grT ? al * MIST_COV / grC : al);
+    // a layer only where it has a width: the hairline that joined its pieces (where the spray is too faint for it) swelled
+    // into tiny dots along the middle when the outline was thinned (slimPath) — so each piece gets its own shape
+    const pieces = (G, h, o, cp) => { const n = h.length; if (G.closed || h.every((v) => v > 0.02)) return [ribbon(G, h, o, cp)]; const out = [];
+      for (let a = 0; a < n; a++) { if (h[a] <= 0.02) continue; let z = a; while (z + 1 < n && h[z + 1] > 0.02) z++; const i = Math.max(0, a - 1), e = Math.min(n, z + 2), q = (v) => v.slice(i, e);
+        out.push(ribbon({ X: q(G.X), Y: q(G.Y), NX: q(G.NX), NY: q(G.NY), n: e - i, closed: false }, q(h), o && q(o), (i === 0 ? cp & 1 : 0) | (e === n ? cp & 2 : 0))); a = z; }
+      return out; };
     const c = (j) => D * Math.pow(j / N, 1.35); // the opacity after the j outermost layers: very fine steps in the faint tail (no visible outer edge), finer than before in the flat middle
+    // the layers, outermost first: [j, the opacity it reaches out to, its own opacity, laid as dots?]. With b.gt the smooth ones
+    // among the outer layers are as strong as the dots would be, the very faint ones two at a time (each alone is less than
+    // one step of the screen's 255)
+    const own = (j, q) => 1 - (1 - c(j)) / (1 - c(q)), LY = [];
+    if (!grE) for (let j = 1; j <= N; j++) LY.push([j, c(j), j <= grJ ? Math.min(1, own(j, j - 1) / grC) : own(j, j - 1), j <= grJ]);
+    else if (grJ) for (let j = 0; j < N;) { const q = j; if (q < grJ) { j = q + 1; LY.push([j, c(j), Math.min(1, tone(j, own(j, q)) / MIST_COV), true]); continue; }
+      j = q < 8 ? Math.min(8, q + 2) : q + 1; LY.push([j, c(j - q === 2 ? j - 0.5 : j), tone(j, own(j, q)), false]); } /* (a pair reaches as far as its two layers, on average) */
+    else { // no grain: the same tone in many fine layers, each a whole number of the screen's 255 steps — no visible steps, and no rounding that adds up to a darker spray
+      const m = MIST_COV / grC, d1 = -Math.log(1 - c(grT)), t1 = m * d1, t2 = t1 - Math.log(1 - D) - d1; // the paint laid (−ln of what shows through) up to layer grT, and in all
+      const xAt = (t) => N * Math.pow((1 - Math.exp(-(t <= t1 ? t / m : t - t1 + d1))) / D, 1 / 1.35), a0 = Math.max(2, Math.round(255 * (1 - Math.exp(-(t2 - t1) / 44))));
+      // the colour is rounded in every layer too (a dark grey's 28 · 4/255 = 0.4 → 0: black): of the strengths from a0 up, the one this colour comes through best (with some 14 layers left at least)
+      const rgb = rgbOfHex(s.color), lost = (n) => rgb.reduce((q, v) => q + Math.abs(Math.round(v * n / 255) - v * n / 255), 0) / n + 0.004 * n; let nIn = a0; for (let n = a0 + 1; n <= Math.min(Math.max(9, a0 + 3), (t2 - t1) * 255 / 14); n++) if (lost(n) < lost(nIn)) nIn = n; const aIn = nIn / 255;
+      for (let t = 0; ;) { const al = t < t1 ? 2 / 255 : aIn, e = t - Math.log(1 - al), mid = (t + e) / 2; if (mid > t2) break; LY.push([xAt(Math.min(e, t2)), c(xAt(mid) + 0.5), al, false]); t = e; } }
     // the stroke in progress (s.vis: the part of the world drawn again this frame): the layers are built only along the
     // samples near it — the rest of the stroke is already on the screen. Same shapes there as the whole stroke's
-    for (let j = 1; j <= N; j++) {
-      const need = c(j), al = 1 - (1 - c(j)) / (1 - c(j - 1)), hj = new Array(F.n); let any = false;
+    for (const [j, need, aj, dots] of LY) {
+      const hj = new Array(F.n); let any = false;
       if (win) { for (const k of KS) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; }
         if (!any) break; for (const k of KS) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9)));
-        const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null, ex = j <= grJ ? { tex: "mist@" + (j % 8) } : {}, aj = ex.tex ? Math.min(1, al / grC) : al;
+        const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null, ex = dots ? { tex: "mist@" + (j % 8) } : {};
         const ranges = legs.length ? legsAt(F, legs, j, w).map(([k0, k1, tS, tE]) => [k0, k1, legCaps(F, k0, k1, tS, tE)]) : [[0, F.n - 1, 3]];
         for (const [k0, k1, cp] of ranges) { const polys = [];
           for (const [a0, z0] of win) { const a = Math.max(a0, k0), z = Math.min(z0, k1); if (z - a < 1) continue; polys.push(ribbon(legFrame(F, a, z, a === k0 && (cp & 1) && a > 0, z === k1 && (cp & 2) && z < F.n - 1, 0.3 * w), hj.slice(a, z + 1), oj && oj.slice(a, z + 1), (a === k0 ? cp & 1 : 0) | (z === k1 ? cp & 2 : 0))); } // flat where the window cuts (off the redrawn part)
@@ -1179,15 +1202,16 @@ function brushParts(s, b) {
       for (let k = 0; k < F.n; k++) { const g = need / (D * str[k]), sk = softK[k]; const rG = g >= 1 ? 0 : Math.cbrt(-Math.log(g) / 1.6); hj[k] = hR[k] * Math.max(0, (1 - sk) * (g >= 1 ? 0 : 1) + sk * rG); if (hj[k] > 0.02) any = true; } /* the radius where the profile reaches the needed opacity */
       if (!any) break; for (let k = 0; k < F.n; k++) hj[k] = Math.max(0.01, hj[k] * (1 + 0.03 * noise1(sd + 1300 + j, dU(F.U[k]) * 0.9))); // each layer's edge wanders a hair on its own: no contour lines where the layers end close together
       const oj = lean ? hj.map((v, k) => v * 0.45 * lean[k]) : null; // the cone: each layer shifted towards where the spray points, the outer (fainter) ones more
-      const ex = j <= grJ ? { tex: "mist@" + (j % 8) } : {}, aj = ex.tex ? Math.min(1, al / grC) : al; // grain: the outer layers as dots (see above)
-      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) parts.push({ fill: ribbon(legFrame(F, k0, k1, tS, tE, 0.3 * w), hj.slice(k0, k1 + 1), oj && oj.slice(k0, k1 + 1), legCaps(F, k0, k1, tS, tE)), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) });
-      else parts.push({ fill: ribbon(F, hj, oj, capS), alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
+      const ex = dots ? { tex: "mist@" + (j % 8) } : {}; // grain: the outer layers as dots (see above)
+      if (legs.length) for (const [k0, k1, tS, tE] of legsAt(F, legs, j, w)) for (const fill of pieces(legFrame(F, k0, k1, tS, tE, 0.3 * w), hj.slice(k0, k1 + 1), oj && oj.slice(k0, k1 + 1), legCaps(F, k0, k1, tS, tE))) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) });
+      else for (const fill of pieces(F, hj, oj, capS)) parts.push({ fill, alpha: +aj.toFixed(5), ...ex, ...(ex.tex ? {} : { lo: 1 }) }); // one seamless shape (pressure is in the widths, so no opacity bands)
     }
     // overspray: a real airbrush scatters a faint haze of fine droplets beyond the soft edge — a few sparse layers of
     // dots, wider and fainter outwards; held far away (pressure as distance, a light touch) the scatter is wider and denser
     { const far = (u) => (pd ? 1 + 0.9 * (1 - pp(u)) : 1); // (through a stencil it is clipped with the rest)
-      for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]])
-        parts.push(...bandsW((k) => hR[ok(k)] * (1 + (fr - 1) * far(F.U[k])), (u) => Math.min(1, str[ok(kU(u))] * (0.6 + 0.4 * far(u))), Math.min(1, al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); }
+      const haze = grE ? Math.min(1, grA / 0.45) : 1; /* (with b.gt it follows the grain: none at 0 %) */
+      if (haze > 0) for (const [fr, al] of [[1.15, 0.085], [1.38, 0.055], [1.7, 0.03]])
+        parts.push(...bandsW((k) => hR[ok(k)] * (1 + (fr - 1) * far(F.U[k])), (u) => Math.min(1, str[ok(kU(u))] * (0.6 + 0.4 * far(u))), Math.min(1, haze * al * D / 0.65), { tex: "speckle@" + Math.round(fr * 10) % 8 }).filter((q) => q.alpha > 0.003)); }
     for (const [uz, ms] of PZ) { // a pause: a round spot that builds up past the stroke's own strength, towards solid paint
       if (SEC && (uz <= 0 ? SEC.a : uz >= 1 ? SEC.noEnd : uz < F.U[0] || uz >= F.U[F.n - 1] && SEC.noEnd || uz > F.U[F.n - 1])) continue; // a stretch: only the spots on it
       if (uz <= 0 || uz >= 1) { // before the stroke moved off / where it stopped: the same build-up as a dot
@@ -1481,7 +1505,7 @@ function lightAdjust(g, s, b) {
   return { ...g, comp: null, parts: g.parts.map(keep) };
 }
 function partsOf(s, b, cp) {
-  const key = `${b.spk || 0}|${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.mz ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.sk ?? ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
+  const key = `${b.gt ? s.color : 0}|${b.spk || 0}|${b.dot || ""}|${b.tw ? 1 : 0}|${b.ns ? 1 : 0}|${b.mg ?? ""}|${b.mz ?? ""}|${b.de || 0}|${b.se || ""}|${b.sf ? 1 : 0}|${b.pz ? b.pz.join(";") : ""}|${b.fk ? 1 : 0}|${b.mp || ""}|${b.dt ? 1 : 0}|${b.ptx ? 1 : 0}|${b.sh ? 1 : 0}|${b.dl ?? ""}|${b.sn ? 1 : 0}|${b.wp || ""}|${b.lw ? 1 : 0}|${b.c2 || ""}|${b.sl ? 1 : 0}|${b.te ? 1 : 0}|${b.pl ? 1 : 0}|${b.hp ? 1 : 0}|${b.hj ? 1 : 0}|${b.fl ? 1 : 0}|${b.tt || ""}|${b.rc ? 1 : 0}|${b.lf ? 1 : 0}|${b.pc ? b.pc.join(",") : ""}|${b.nt || ""}|${b.cb ? 1 : 0}|${b.dr ? 1 : 0}|${b.nref ?? ""}|${b.pp || ""}|${b.wr ?? ""}|${b.dsr ? 1 : 0}|${b.bu ? 1 : 0}|${b.pd ? 1 : 0}|${b.sp ? 1 : 0}|${b.gr === true ? 0.45 : b.gr || 0}|${b.sid || (b.st ? b.st.length : "")}|${b.tx ? b.tx.join(",") + b.ty.join(",") : ""}|${b.nb || ""}|${b.fd ?? ""}|${b.fe ? 1 : 0}|${b.rg ? 1 : 0}|${b.tl ? b.tl.join(",") : ""}|${b.sk ?? ""}|${b.op ?? ""}|${b.bl ? 1 : 0}|${b.cs ? 1 : 0}|${b.wt ? JSON.stringify(b.wt) : ""}|${b.kind}|${s.width}|${b.po ? 1 : 0}|${b.ps ? 1 : 0}|${b.soft ?? ""}|${b.dens ?? ""}|${b.bleed ?? ""}|${b.pb ? 1 : 0}|${b.pg ? 1 : 0}|${b.pm ? 1 : 0}|${b.pi ? 1 : 0}|${b.pw ? 1 : 0}|${b.pt ? 1 : 0}|${b.pq ? 1 : 0}|${b.pk ? 1 : 0}|${b.pr ? b.pr.join(",") : ""}|${b.dp || ""}|${b.ds || ""}|${b.ha ?? ""}|${b.hs ?? ""}|${b.hx ? 1 : 0}|${b.hl ?? ""}|${b.sk ? 1 : 0}|${b.na ?? ""}|${b.hd || ""}|${b.wi ? 1 : 0}|${b.sv ? b.sv.join(",") : ""}|${b.dw ? b.dw.join(",") : ""}|${b.sa ? b.sa.join(",") : ""}|${b.hm || ""}|${b.dh ? 1 : 0}|${(b.kind === "ink" || b.kind === "line" || b.kind === "dash") && paperReact() ? paperReact().kind : ""}|${liteOn() ? "L" : ""}|${b.tr ? 1 : 0}|${b.mm || ""}|${b.wm || ""}|${b.ts === false ? 0 : 1}|${b.db ? 1 : 0}|${b.bm ?? ""}`; // ink, fine liner, dashed: their edge follows the paper's structure
   let e = brushCache.get(s);
   if (!e || e.key !== key) { const t0 = perf.on ? performance.now() : 0; let g = brushParts(cp && cp.smooth && cp.pts.length >= 6 ? { ...s, pts: curveDense(cp.pts) } : s, b); if (b.op != null && b.op < 1) g = { ...g, parts: g.parts.map((q) => ({ ...q, alpha: +((q.alpha ?? 1) * b.op).toFixed(5) })) }; g = lightAdjust(g, s, b); e = { key, g }; brushCache.set(s, e); if (perf.on && s.id === 0) perf.shapeMs += performance.now() - t0; } /* (readout: the stroke in progress only) */ // the stroke's opacity (b.op) scales every piece
   return e.g;
@@ -1531,6 +1555,7 @@ function grainHeight(base, N = 128) { // the tooth as the lead meets it (no pape
   else { const n1 = tileNoise(N, 2, 11), n2 = tileNoise(N, 8, 12), hd = base === "graphiteH"; for (let i = 0; i < N * N; i++) { const x = i % N, y = (i / N) | 0; v[i] = (hd ? 0.66 : 0.55) * hash01(i * 7 + 3) + (hd ? 0.26 : 0.3) * n1(x, y) + (hd ? 0.08 : 0.15) * n2(x, y); } }
   h = rankNorm(v); grainH.set(base, h); return h;
 }
+const MIST_COV = 0.26; // the "mist" dots' mean coverage (measured from the tile)
 const TEX_SCALE = { wcflow: 1.1, wcedge: 0.28, speckle: 0.28, fiber: 0.3, granule: 0.45, mkfleck: 0.55, mkspeck: 0.55, graphite: 0.32, graphiteH: 0.2, mist: 0.16, wax: 0.36 };
 const PAPER_K = { s: 0.55, r: 1.8 };
 for (let v = 20; v <= 200; v += 5) PAPER_K["m" + v] = v / 100; /* marker grain size m20…m200: a texture name "mkfleck~m50" is the fleck grain at half size */
@@ -5473,7 +5498,7 @@ async function exportPDFVector(dpi) {
           const im = await image(r.c, r.w, r.h, gb[0] - 2, gb[1] - 2, gb[2] + 2, gb[3] + 2); if (im) ops += `q ${gsName(1, "Multiply")} gs\n` + im + "Q\n"; continue; }
         if (brushDrawn(br)) {
           const g = partsOf(st, br, cp);
-          if (g.parts.some((q) => q.grain || q.tex)) { // textured brushes (pencil grain, marker fibre, airbrush speckle, watercolour granulation): as an image of the stroke
+          if (br.kind === "airbrush" || g.parts.some((q) => q.grain || q.tex)) { // (the airbrush also without grain: its many faint layers, multiplied as one) textured brushes (pencil grain, marker fibre, airbrush speckle, watercolour granulation): as an image of the stroke
             const r = raster(bb[0] - 2, bb[1] - 2, bb[2] + 2, bb[3] + 2);
             r.c.setTransform(r.kk, 0, 0, r.kk, -(bb[0] - 2) * r.kk, -(bb[1] - 2) * r.kk); drawStrokeAs(r.c, st, br, cp, wpR && wpR.get(st.id));
             ops += await image(r.c, r.w, r.h, bb[0] - 2, bb[1] - 2, bb[2] + 2, bb[3] + 2); continue;
@@ -6643,7 +6668,7 @@ const LOOK = {
     { c: "mkDryEnd", t: "chk", get: (b) => b.de > 0, set: (b, v) => (v ? { ...b, de: b.de || (prefs.mkFadeLen ?? 35) / 100 } : omitK(b, "de")) },
     { c: "mkFadeLen", t: "rng", show: (b) => b.de > 0, get: (b) => Math.round((b.de || 0.35) * 100), set: (b, v) => ({ ...b, de: v / 100 }) }],
   pencil: [LK.pick("pgHard", "hd", "soft"), LK.pick("pgPaper", "pp", "m")],
-  airbrush: [LK.pct("airSoft", "soft", 1), LK.pct("airDens", "dens", 0.65), { c: "airGrain", t: "rng", get: (b) => Math.round((b.gr === true ? 0.45 : b.gr || 0) * 100), set: (b, v) => (v > 0 ? { ...b, gr: v / 100 } : omitK(b, "gr")) },
+  airbrush: [LK.pct("airSoft", "soft", 1), LK.pct("airDens", "dens", 0.65), { c: "airGrain", t: "rng", get: (b) => Math.round((b.gr === true ? 0.45 : b.gr || 0) * 100), set: (b, v) => (v > 0 ? { ...b, gr: v / 100, gt: 1 } : { ...omitK(b, "gr"), gt: 1 }) },
     { c: "airPaint", t: "sel", get: (b) => (b.tr ? "tr" : "op"), set: (b, v) => (v === "tr" ? { ...b, tr: true } : omitK(b, "tr")) }, LK.flag("airSpk", "sk"), LK.flag("airSpit", "sp")],
   pastel: [LK.pct("psSoft", "soft", 0.8), LK.pct("psDens", "dens", 0.55), LK.pct("psGrain", "gr", 0.55), { c: "psStreak", t: "chk", get: (b) => b.ts !== false, set: (b, v) => (v ? omitK(b, "ts") : { ...b, ts: false }) }],
   smudge: [LK.pick("smTool", "tt", "finger"), LK.pct("airDens", "dens", 0.65), LK.flag("smLift", "lf")],
@@ -6696,7 +6721,7 @@ function syncAirUI() {
   $("mkLbl").hidden = $("mkEdgeLbl").hidden = $("mkStreakLbl").hidden = !(pen && vbrush === "marker"); $("mkNibLbl").hidden = !(vec && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); $("mkTipLbl").hidden = $("mkModeLbl").hidden = $("mkDryLbl").hidden = $("mkBlendLbl").hidden = $("mkPaperLbl").hidden = $("mkDirtyLbl").hidden = $("mkTexLbl").hidden = $("mkDryEndLbl").hidden = !(vec && vbrush === "marker"); $("mkFadeLenLbl").hidden = !(vec && vbrush === "marker" && prefs.mkDryEnd === true); $("mkGrainLbl").hidden = $("mkGrainSzLbl").hidden = !(vec && vbrush === "marker" && prefs.mkTex === true); $("mkFineLbl").hidden = $("mkSpeedLbl").hidden = !(vec && vbrush === "marker"); $("mkSpeedAmtLbl").hidden = !(vec && vbrush === "marker" && prefs.mkSpeed === true); if (prefs.mkFine !== true) $("mkStreakLbl").hidden = true; $("mkFollowLbl").hidden = !(pen && vbrush === "marker") || (prefs.mkTip === "bullet" || prefs.mkTip === "brush"); try { nibIcon(); } catch {}
   $("inkLbl").hidden = $("inkTiltLbl").hidden = !(pen && vbrush === "ink"); $("inkRimLbl").hidden = $("inkNibLbl").hidden = $("inkFeatherLbl").hidden = $("inkRoughLbl").hidden = !(vec && vbrush === "ink"); $("inkShadeLbl").hidden = $("inkDilLbl").hidden = $("inkSheenLbl").hidden = !(vec && vbrush === "ink"); $("inkAngLbl").hidden = !(vec && vbrush === "ink" && prefs.inkNib === "italic"); $("inkSpeedLbl").hidden = !(pen && vbrush === "ink");
   $("psSoftLbl").hidden = $("psDensLbl").hidden = $("psGrainLbl").hidden = $("psStreakLbl").hidden = !(vec && vbrush === "pastel"); $("psPressLbl").hidden = !(pen && vbrush === "pastel");
-  $("airLbl").hidden = !(vec && (vbrush === "airbrush" || sm)); { const fsKo = tool === "fshape" && prefs.fsKo === true && !maskEdit; $("koLbl").hidden = !((vec && vbrush === "knockout") || fsKo); $("koPress").parentElement.hidden = fsKo; } // (Fill shape as a knock-out: soft and strength, no pressure) $("airSoftLbl").hidden = sm; $("airPressLbl").hidden = !pen; $("airSpkLbl").hidden = $("airSpitLbl").hidden = $("airGrainLbl").hidden = $("airPaintLbl").hidden = !(vec && vbrush === "airbrush"); $("airStencil").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel")); $("airSideLbl").hidden = $("airEdgeLbl").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel") && airStencil); $("airPModeLbl").hidden = $("airTiltLbl").hidden = !(pen && vbrush === "airbrush"); $("bSoftLbl").hidden = tool !== "airbrush";
+  $("airLbl").hidden = !(vec && (vbrush === "airbrush" || sm)); { const fsKo = tool === "fshape" && prefs.fsKo === true && !maskEdit; $("koLbl").hidden = !((vec && vbrush === "knockout") || fsKo); $("koPress").parentElement.hidden = fsKo; } /* (Fill shape as a knock-out: soft and strength, no pressure) */ $("airSoftLbl").hidden = sm; $("airPressLbl").hidden = !pen; $("airSpkLbl").hidden = $("airSpitLbl").hidden = $("airGrainLbl").hidden = $("airPaintLbl").hidden = !(vec && vbrush === "airbrush"); $("airStencil").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel")); $("airSideLbl").hidden = $("airEdgeLbl").hidden = !(vec && (vbrush === "airbrush" || vbrush === "pastel") && airStencil); $("airPModeLbl").hidden = $("airTiltLbl").hidden = !(pen && vbrush === "airbrush"); $("bSoftLbl").hidden = tool !== "airbrush";
   const d = sm ? prefs.smDens ?? 0.65 : airOpt.dens; $("airDens").value = Math.round(d * 100); $("airDensOut").textContent = $("airDens").value + "%";
   $("airPress").checked = sm ? prefs.smPress !== false : prefs.airPress !== false;
 }
@@ -6960,7 +6985,7 @@ function brushRec(pr) {
   if (vbrush === "airbrush" && prefs.airSpk === true) b.sk = true; // speckle: off unless chosen
   if (vbrush === "airbrush" && pr && prefs.airPMode === "distance") b.pd = true; // pressure is the nozzle's distance
   if (vbrush === "airbrush" && prefs.airSpit === true) b.sp = true; // spits: off unless chosen
-  if (vbrush === "airbrush" && airGrainAmt() > 0) b.gr = airGrainAmt(); // fine spray grain (0…1)
+  if (vbrush === "airbrush") { b.gt = 1; if (airGrainAmt() > 0) b.gr = airGrainAmt(); } // fine spray grain (0…1), the same tone at any grain
   if (vbrush === "airbrush" && airStencil) { b.st = airStencil; b.sid = airStencilId; if (prefs.airEdge === "lift" || prefs.airEdge === "high") b.se = prefs.airEdge; if (prefs.airSide === "out") b.sf = true; } // sprayed through a stencil (a lifted one: soft edge; a frisket: outside the shapes)
   if (vbrush === "airbrush") { b.fk = true; if (prefs.airPaint !== "op") b.tr = true; } // flicks fade out; transparent paint (the default, like airbrush inks) glazes (multiply); opaque only when chosen
   if (vbrush === "pastel") { b.soft = prefs.psSoft ?? 0.8; b.dens = prefs.psDens ?? 0.55; b.gr = prefs.psGrain ?? 0.55; if (prefs.psStreak === false) b.ts = false; if (pr && prefs.psPress !== false) b.ps = true; b.fk = true;
@@ -19991,7 +20016,7 @@ function svgBrush(st, br, defs, cp, wr, grp) { // grp: inside a wet marker group
   const wrap = (specs, body) => specs.reduce((acc, sp) => `<g clip-path="url(#${sp.not ? notIn(sp.not) : sp.eo ? svgEo(sp.eo) : svgIn(sp.inn)})">${acc}</g>`, body);
   const groups = new Map();
   const emit = (p, k, into) => {
-    const al = Math.min(1, (p.alpha ?? 1) * k * (grp || 1)), op = (al < 1 ? ` opacity="${n2(al)}"` : "") + (p.comp && gp.comp && !grp ? ` style="mix-blend-mode:normal"` : "") + (clipId && !p.keep && !p.segs ? ` clip-path="url(#${clipId})"` : ""), pc = p.color === "paper" ? paperCol || "#ffffff" : p.color || st.color;
+    const al = Math.min(1, (p.alpha ?? 1) * k * (grp || 1)), op = (al < 1 ? ` opacity="${al < 0.1 ? +al.toFixed(4) : n2(al)}"` : "") + (p.comp && gp.comp && !grp ? ` style="mix-blend-mode:normal"` : "") + (clipId && !p.keep && !p.segs ? ` clip-path="url(#${clipId})"` : ""), pc = p.color === "paper" ? paperCol || "#ffffff" : p.color || st.color;
     if (p.segs) { let d = ""; for (let k2 = 0; k2 + 3 < p.segs.length; k2 += 4) d += `M${n2(p.segs[k2])} ${n2(p.segs[k2 + 1])}L${n2(p.segs[k2 + 2])} ${n2(p.segs[k2 + 3])}`; if (d) into.push(`<path d="${d}" fill="none" stroke="${st.color}" stroke-width="${n2(p.width)}" stroke-linecap="round"${op}/>`); return; }
     if (p.fill || p.fills) {
       if (p.grain && !defs.includes(GRAIN_SVG)) defs.push(GRAIN_SVG);
