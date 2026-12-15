@@ -482,12 +482,22 @@ function bendRibbon(F, hw, off, caps) {
   const back = [], spot = (k) => { const R = hw[k], o = off ? off[k] : 0, x = X[k] + NX[k] * o, y = Y[k] + NY[k] * o, m = Math.max(10, Math.min(28, Math.ceil(2 * R + 8))), a0 = Math.atan2(NY[k], NX[k]); /* from the left side round the front and back to it: the way the outline goes */
     for (let q = 1; q <= m; q++) { const a = a0 - 2 * Math.PI * q / m; out.push(x + R * Math.cos(a), y + R * Math.sin(a)); } };
   const flat0 = !F.closed && !(caps & 1), flat1 = !F.closed && !(caps & 2), clear = (k) => !(flat0 && (X[k] - X[0]) ** 2 + (Y[k] - Y[0]) ** 2 < hw[k] * hw[k]) && !(flat1 && (X[k] - X[n - 1]) ** 2 + (Y[k] - Y[n - 1]) ** 2 < hw[k] * hw[k]);
-  let px = Infinity, py = 0; // back: folds on the right side, for the way back; px, py: the last spot
-  const fs = new Array(n); let any = false; for (let k = 0; k < n - 1; k++) if ((fs[k] = fold(k))) any = true;
+  const sp = []; // back: folds on the right side, for the way back; sp: the spots left so far [x, y, r]…
+  const put = (k, must) => { const R = hw[k], o = off ? off[k] : 0, x = X[k] + NX[k] * o, y = Y[k] + NY[k] * o; if (!clear(k)) return; // (none where one lies already — also from an earlier round of a tiny circle)
+    if (!must) for (let q = sp.length - 3; q >= 0; q -= 3) if ((x - sp[q]) ** 2 + (y - sp[q + 1]) ** 2 < 0.05 * R * R && sp[q + 2] > 0.96 * R) return; spot(k); sp.push(x, y, R); };
+  // a piece may also run backwards as a whole, its sides not crossing (a short hook: the sides, taken from samples further
+  // apart, don't turn with it): it took away paint too — a straight, hard edge next to the end of the stroke
+  const rev = (k) => (LX[k + 1] - RX[k]) * (RY[k + 1] - LY[k]) - (LY[k + 1] - RY[k]) * (RX[k + 1] - LX[k]) > 1e-9;
+  // or the sides point along the path instead of across it (steadied on a short hook at an end): no width there but a
+  // straight, hard line. Only spots help then
+  const skew = (k) => { const dx = X[k + 1] - X[k], dy = Y[k + 1] - Y[k], c = dx * NX[k] + dy * NY[k]; return c * c > 0.16 * (dx * dx + dy * dy); };
+  const fs = new Array(n), sk = new Array(n); let any = false; for (let k = 0; k < n - 1; k++) { if ((fs[k] = fold(k) || (rev(k) ? [] : null))) any = true; if ((sk[k] = !!fs[k] || skew(k))) any = true; }
   if (!any) return ribbon(F, hw, off, caps); // (nearly every stroke)
-  for (let k = 0; k < n; k++) { out.push(LX[k], LY[k]); const f = fs[k]; if (!f) continue;
-    if (!((X[k] - px) ** 2 + (Y[k] - py) ** 2 < 0.02 * hw[k] * hw[k]) && clear(k)) { spot(k); px = X[k]; py = Y[k]; }
-    if (f[2]) for (let q = 0; q < 2; q++) out.push(f[0], f[1], LX[k + 1], LY[k + 1], LX[k], LY[k]); else back[k] = f; }
+  // a round end right beside such a bend: its whole spot (the end's half circle faces the last little way only)
+  const by = (e, d) => { for (let k = e; k >= 0 && k < n && (X[k] - X[e]) ** 2 + (Y[k] - Y[e]) ** 2 < hw[e] * hw[e]; k += d) if (sk[k]) return true; return false; }, end0 = caps & 1 && by(0, 1), end1 = caps & 2 && by(n - 1, -1);
+  for (let k = 0; k < n; k++) { out.push(LX[k], LY[k]); const f = fs[k]; const e = (k === 0 && end0) || (k === n - 1 && end1); if (e || sk[k] || (k && sk[k - 1])) put(k, e); if (!f) continue;
+    if (!f.length) for (let q = 0; q < 2; q++) out.push(RX[k], RY[k], RX[k + 1], RY[k + 1], LX[k + 1], LY[k + 1], LX[k], LY[k]);
+    else if (f[2]) for (let q = 0; q < 2; q++) out.push(f[0], f[1], LX[k + 1], LY[k + 1], LX[k], LY[k]); else back[k] = f; }
   if (!F.closed && caps & 2) cap(out, X[n - 1], Y[n - 1], NX[n - 1], NY[n - 1], hw[n - 1], off ? off[n - 1] : 0, 1);
   for (let k = n - 1; k >= 0; k--) { out.push(RX[k], RY[k]); const f = k > 0 && back[k - 1]; if (f) for (let q = 0; q < 2; q++) out.push(f[0], f[1], RX[k - 1], RY[k - 1], RX[k], RY[k]); }
   if (!F.closed && caps & 1) cap(out, X[0], Y[0], NX[0], NY[0], hw[0], off ? off[0] : 0, -1);
@@ -2592,7 +2602,7 @@ function airPicFor(g, D, R) { // picture g, made bigger where it doesn't cover D
   const e = document.createElement("canvas"); e.width = w; e.height = h; const c = e.getContext("2d"); if (p) { c.drawImage(p.c.canvas, p.x - x, p.y - y); p.c.canvas.width = p.c.canvas.height = 0; }
   return (airPics[g] = { c, x, y, w, h }); }
 function airAcc(a, base, R, S) {
-  const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)));
+  const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)), 0.045 * w); /* (a wide brush: no finer than it can show) */
   let A = snap.air; const first = !A || A.base !== base;
   if (first) { const bs = snapCanvas("airbs"); bs.setTransform(1, 0, 0, 1, 0, 0); bs.clearRect(0, 0, R.w, R.h); A = snap.air = { base, bs, s0: 0, P0: null, rect: null }; }
   const glaze = airGlaze(S), M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12], GR = M.length > 1 ? airGroups(M) : null; // GR: the copies, by picture (see airPics)
@@ -2610,10 +2620,27 @@ function airAcc(a, base, R, S) {
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
-  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab) A.turns.push(pos); } }
+  if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab - 0.5 * w) A.turns.push(pos); /* (kept once the stroke round it no longer moves: judged earlier, a round bend could pass for a turn — a dark blob, gone on lift) */ } }
   turns.sort((x, y) => x - y);
   for (let i = turns.length - 1; i >= 0; i--) if (Math.abs(sT - turns[i]) < 0.8 * w) sT = turns[i] - 0.8 * w; // no joint right beside a turn (its sides swing round there: a wedge): the stretch ends well before it, or waits until the pen is well past it
-  const paint = (t, s0, s1, noEnd, G) => { let a = s0; for (const q of turns) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, a === A.s0 ? A.tS : true, true, G); a = q; } paint1(t, a, s1, noEnd, a === A.s0 ? A.tS : true, false, G); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
+  // no joint inside a tight bend either: both stretches would paint where their edges cross (a dark wedge, gone on lift).
+  // Back to the last place that is clear of the stroke 3 widths before and after it — or wait for one, up to 7 widths
+  // (big on the screen: less, the part drawn again every frame would get slow)
+  if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { const lim = A.s0 + Math.max(0.5 * w, 6 / view.s), Fj = steadyNormals(secFrame(P, Math.max(h, 0.06 * w), Math.max(0, lim - 3 * w), L, false), 0.3 * w), hj = 0.62 * w, dj = Fj.Ls / Math.max(1, Fj.n - 1), u0 = Fj.U[0] * L, reach = Math.ceil(3 * w / dj);
+    const cross = (i, j) => { const ax = Fj.NX[i], ay = Fj.NY[i], bx = Fj.NX[j], by = Fj.NY[j], d = ax * by - ay * bx; if (Math.abs(d) < 1e-6) return false; const ex = Fj.X[j] - Fj.X[i], ey = Fj.Y[j] - Fj.Y[i]; return Math.abs((ex * by - ey * bx) / d) < hj && Math.abs((ex * ay - ey * ax) / d) < hj; };
+    const clear = (i) => { for (let j = Math.max(0, i - reach), e = Math.min(Fj.n - 1, i + reach); j <= e; j += 2) if (Math.abs(j - i) > 1 && cross(i, j)) return false; return true; };
+    const at = (q) => Math.max(0, Math.min(Fj.n - 1, Math.round((q - u0) / dj))), ok = (q) => !turns.some((z) => Math.abs(q - z) < 0.8 * w) && clear(at(q)) && clear(at(q - AIR_JOIN * w)) && clear(at(q + AIR_JOIN * w));
+    let q = sT; while (q >= lim && !ok(q)) q -= 0.12 * w; if (q >= lim) sT = q; else if (L - A.s0 < Math.max(M.length > 1 ? 0 : 2.5, Math.min(7, 360 / (w * view.s * M.length))) * w) sT = A.s0; }
+  // and where a pass lies beside or over an earlier one of the same stretch (a U-turn, a coil): cut as the finished stroke
+  // is, or the two counted as one there (a pale gap between them while drawing)
+  const marks = turns.map((q) => [q, true]);
+  if (L - A.s0 > 3 * w) { const Fo = secFrame(P, h, A.s0, L, false), dk = Fo.Ls / Math.max(1, Fo.n - 1), have = turns.filter((q) => q > A.s0).map((q) => Math.round((q - A.s0) / dk));
+    for (const k of overlapBreaks({ ...Fo, L: Fo.Ls }, w, 1.1 * w, have)) { const q = A.s0 + k * dk; if (!have.includes(k) && q > A.s0 + 0.6 * w && q < L - 0.6 * w && Math.abs(q - sT) > 0.6 * w) marks.push([q, false]); } }
+  marks.sort((x, y) => x[0] - y[0]);
+  // a cut counts only between passes that go somewhere (as reversalLegs: the finished stroke is not cut at the others)
+  const cuts = []; { const ext = (a, b) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let i = 0; i < m; i++) { if (c[i] < a) continue; if (c[i] > b) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return x1 - x0 > 0 || y1 - y0 > 0 ? Math.hypot(x1 - x0, y1 - y0) : 0; };
+    let a = 0; for (let i = 0; i < marks.length; i++) { const q = marks[i][0]; if (ext(a, q) < 0.5 * w || ext(q, i + 1 < marks.length ? marks[i + 1][0] : L) < 0.5 * w) continue; cuts.push(marks[i]); a = q; } }
+  const paint = (t, s0, s1, noEnd, G) => { let a = s0, tS = A.tS; for (const [q, turn] of cuts) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, tS, turn, G); a = q; tS = turn; } paint1(t, a, s1, noEnd, tS, false, G); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
   let D = first ? [0, 0, R.w, R.h] : A.rect, laid = null;
   if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
     laid = [A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(A.s0, sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }); p.c.restore(); });
