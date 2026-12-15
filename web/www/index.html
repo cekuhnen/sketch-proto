@@ -753,5 +753,6 @@
 <script src="drive.js"></script>
 <script src="model3d.js"></script>
 <script src="ui.js"></script>
+<script>if (/[?&]penbench\b/.test(location.search)) document.body.appendChild(Object.assign(document.createElement("script"), { src: "penbench.js" })); /* speed benchmark, only on request (see penbench.js) */</script>
 </body>
 </html>
