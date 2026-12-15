@@ -1952,7 +1952,7 @@ function airTile() { // the thresholds: noise without clumps (neither very fine 
   c.putImageData(im, 0, 0); return (airTileCv = cv2);
 }
 const airCvs = []; let airPat = null;
-const airSet = (w, h) => (w <= 1400 && h <= 1400 ? 0 : 3); // two sets of three: Safari copies a whole picture where only a part is used, so the small parts drawn again at the pen have small ones
+const airSet = (w, h) => (w <= 512 && h <= 512 ? 6 : w <= 1400 && h <= 1400 ? 0 : 3); // three sets of three: Safari copies a whole picture where only a part is used, so the small parts drawn again at the pen have small ones
 function airScratch(i, w, h) { // scratch picture i, at least w × h, clipped to that and empty there
   i += airSet(w, h);
   let g = airCvs[i]; if (!g || g.canvas.width < w || g.canvas.height < h) { const e = document.createElement("canvas"); e.width = Math.max(w, g ? g.canvas.width : 0); e.height = Math.max(h, g ? g.canvas.height : 0); g = airCvs[i] = e.getContext("2d"); g.save(); }
@@ -1969,11 +1969,11 @@ function airGrain(src, x0, y0, w, h, M, af, own = false) { // own: src is scratc
     // run together, with fine specks between them; what passes lay on top of that (the field above q) is smooth
     const q = Math.max(0.05, Math.min(1, (af.q ?? 1) * AIR_OPEN)), copy = (a, b, al = 1) => { a.globalAlpha = al; a.drawImage(b.canvas, 0, 0, w, h, 0, 0, w, h); a.globalAlpha = 1; };
     const Y = airScratch(1, w, h), Z = airScratch(2, w, h), flat = (a, op, al) => { a.globalCompositeOperation = op; a.fillStyle = `rgba(0,0,0,${al})`; a.fillRect(0, 0, w, h); }; airPat ||= Y.createPattern(airTile(), "repeat");
-    const sd = af.seed | 0, ox = hash01(sd * 2 + 5) * 512, oy = hash01(sd * 2 + 6) * 512; // each stroke its own droplets, so overlapping sprays build up
-    airPat.setTransform(new DOMMatrix([M.a, M.b, M.c, M.d, M.e - x0, M.f - y0]).scaleSelf(sc, sc).rotateSelf(AIR_TURN * 180 / Math.PI).translateSelf(ox, oy));
+    const pat = (sd, e, f) => airPat.setTransform(new DOMMatrix([M.a, M.b, M.c, M.d, e - x0, f - y0]).scaleSelf(sc, sc).rotateSelf(AIR_TURN * 180 / Math.PI).translateSelf(hash01(sd * 2 + 5) * 512, hash01(sd * 2 + 6) * 512)); // each stroke its own droplets, so overlapping sprays build up
     Z.globalCompositeOperation = "lighter"; for (let v = 1 / q; v > 1e-3; v--) copy(Z, X, Math.min(1, v)); // the field as a share of q, at most 1
     flat(Y, "source-over", 1); Y.globalCompositeOperation = "destination-out"; copy(Y, Z); // 1 − that
-    Y.globalCompositeOperation = "lighter"; Y.fillStyle = airPat; Y.fillRect(0, 0, w, h); // + threshold
+    Y.globalCompositeOperation = "lighter"; // + threshold
+    if (af.cells) for (const q of af.cells) { pat(q.seed | 0, q.e, q.f); Y.fillStyle = airPat; Y.fillRect(q.X, q.Y, q.w, q.h); } /* (a sheet of parts, each with its own seed and place) */ else { pat(af.seed | 0, M.e, M.f); Y.fillStyle = airPat; Y.fillRect(0, 0, w, h); }
     flat(Z, "source-over", 1); Z.globalCompositeOperation = "destination-out"; copy(Z, Y); // share − threshold, where above 0
     Z.globalCompositeOperation = "lighter"; for (let i = 1; i < AIR_G; i *= 2) copy(Z, Z); // × AIR_G: the droplets
     const over = q < 1 && af.over !== false; // (over false: no passes on top of each other here, nothing above q)
@@ -2571,41 +2571,91 @@ const airGlaze = (S) => S.lb.kind === "airbrush" && !!S.lb.tr && !lightLays(S.ps
 function airTip(R, D, from) { // → the scratch picture, cleared within D (device px; its clip is set: restore() after), with picture "from" in it
   const t = snapCanvas("airtip"), w = D[2] - D[0], h = D[3] - D[1]; t.save(); screenXf(t); t.globalAlpha = 1; t.globalCompositeOperation = "source-over";
   t.beginPath(); t.rect(D[0], D[1], w, h); t.clip(); t.clearRect(D[0], D[1], w, h); if (from) t.drawImage(from.canvas, D[0], D[1], w, h, D[0], D[1], w, h); return t; }
-function airLay(a, base, t, D, glaze, af = null) { // af: t holds the bare field (black), its grain and colour still to come // D of picture a: the drawing below, with the spray t on it
-  const w = D[2] - D[0], h = D[3] - D[1]; a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over"; a.beginPath(); a.rect(D[0], D[1], w, h); a.clip(); a.clearRect(D[0], D[1], w, h);
-  a.drawImage(base.canvas, D[0], D[1], w, h, D[0], D[1], w, h); if (glaze) a.globalCompositeOperation = "multiply";
-  if (af) { const o = airGrain(t.canvas, D[0], D[1], w, h, af.M, af); a.globalAlpha = af.op ?? 1; a.drawImage(o, 0, 0, w, h, D[0], D[1], w, h); } else a.drawImage(t.canvas, D[0], D[1], w, h, D[0], D[1], w, h); a.restore(); }
+function airLay(a, base, t, D, glaze, af = null) { // D of picture a: the drawing below (base; null: what is there), with the spray t on it (af: t holds the bare field, its grain and colour still to come)
+  const w = D[2] - D[0], h = D[3] - D[1]; a.save(); screenXf(a); a.globalAlpha = 1; a.globalCompositeOperation = "source-over"; a.beginPath(); a.rect(D[0], D[1], w, h); a.clip();
+  if (base) { a.clearRect(D[0], D[1], w, h); a.drawImage(base.canvas, D[0], D[1], w, h, D[0], D[1], w, h); }
+  if (t) { if (glaze) a.globalCompositeOperation = "multiply"; if (af) { const o = airGrain(t.canvas, D[0], D[1], w, h, af.M, af); a.globalAlpha = af.op ?? 1; a.drawImage(o, 0, 0, w, h, D[0], D[1], w, h); } else a.drawImage(t.canvas, D[0], D[1], w, h, D[0], D[1], w, h); } a.restore(); }
+// Symmetry: every copy ends up as a stroke of its own, laid (glazing paint: multiplied) over the others, so the stroke in
+// progress keeps the copies apart too (on one picture their overlaps got no darker than the ink, until the pen lifted).
+// At most AIR_PICS pictures, each as big as what is on it; with more copies, every AIR_PICS-th shares one (neighbours, which overlap most, don't)
+const AIR_PICS = 6, airPics = []; // [{ c, x, y, w, h }] (device px), of the last stroke: let go when the next one starts
+const airGroups = (M) => { const n = Math.min(AIR_PICS, M.length), G = Array.from({ length: n }, () => []); M.forEach((mm, i) => G[i % n].push([i, mm])); return G; };
+const rectCut = (A, B) => { if (!A || !B) return null; const q = [Math.max(A[0], B[0]), Math.max(A[1], B[1]), Math.min(A[2], B[2]), Math.min(A[3], B[3])]; return q[2] > q[0] && q[3] > q[1] ? q : null; };
+const airFin = []; // [{ c, x, y }]: the pictures in airPics with grain and colour (see airGrain)
+const airTips = []; // a small scratch picture per airPics entry (one of the screen's size was copied whole by Safari for every copy)
+function airTipFor(g, w, h) { // → it, at least w × h, cleared there (clip set: restore() after)
+  let t = airTips[g]; if (!t || t.canvas.width < w || t.canvas.height < h) { const e = t ? t.canvas : document.createElement("canvas"); e.width = Math.max(e.width, Math.ceil(w / 128) * 128); e.height = Math.max(e.height, Math.ceil(h / 128) * 128); t = airTips[g] = e.getContext("2d"); }
+  t.save(); t.setTransform(1, 0, 0, 1, 0, 0); t.globalAlpha = 1; t.globalCompositeOperation = "source-over"; t.beginPath(); t.rect(0, 0, w, h); t.clip(); t.clearRect(0, 0, w, h); return t; }
+function airPicFor(g, D, R) { // picture g, made bigger where it doesn't cover D yet
+  const p = airPics[g]; if (p && D[0] >= p.x && D[1] >= p.y && D[2] <= p.x + p.w && D[3] <= p.y + p.h) return p;
+  const E = rectUnion(p && [p.x, p.y, p.x + p.w, p.y + p.h], D), q = 256, x = Math.max(0, E[0] - q), y = Math.max(0, E[1] - q), w = Math.min(R.w, E[2] + q) - x, h = Math.min(R.h, E[3] + q) - y;
+  const e = document.createElement("canvas"); e.width = w; e.height = h; const c = e.getContext("2d"); if (p) { c.drawImage(p.c.canvas, p.x - x, p.y - y); p.c.canvas.width = p.c.canvas.height = 0; }
+  return (airPics[g] = { c, x, y, w, h }); }
 function airAcc(a, base, R, S) {
   const ps = S.ps, lb = S.lb, P = ps.pts, w = ps.width, m = P.length / 2, h = Math.max(ps.lh || 0, Math.max(0.25, Math.min(1.5, w * 0.15)));
   let A = snap.air; const first = !A || A.base !== base;
   if (first) { const bs = snapCanvas("airbs"); bs.setTransform(1, 0, 0, 1, 0, 0); bs.clearRect(0, 0, R.w, R.h); A = snap.air = { base, bs, s0: 0, P0: null, rect: null }; }
-  const glaze = airGlaze(S);
+  const glaze = airGlaze(S), M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12], GR = M.length > 1 ? airGroups(M) : null; // GR: the copies, by picture (see airPics)
+  if (first) { for (const p of airPics) if (p) p.c.canvas.width = p.c.canvas.height = 0; for (const t of airTips) if (t) t.canvas.width = t.canvas.height = 0; for (const f of airFin) if (f) f.c.canvas.width = f.c.canvas.height = 0; airPics.length = airTips.length = airFin.length = 0; }
   const c = new Float64Array(m); for (let i = 1; i < m; i++) c[i] = c[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
   const L = c[m - 1], nReal = live.pts.length; // what no longer changes: the curve through the points up to the third last (the
   let iS = Math.max(0, 4 * (nReal - 3)); const P0 = A.P0; // ones after it, and the predicted ones, still bend it), and nothing that moved since the last frame
   if (P0) { const n = Math.min(iS, P0.length / 2 - 1); let i = 0; while (i <= n && P0[2 * i] === P[2 * i] && P0[2 * i + 1] === P[2 * i + 1]) i++; iS = Math.min(iS, Math.max(0, i - 1)); } else iS = 0;
-  const tip = 1.5 * w; let sT = Math.min(c[Math.min(iS, m - 1)] - (AIR_JOIN + 0.3) * w, L - tip); /* (the layers are cut up to AIR_JOIN widths past it, with their sides set by 0.3 widths more: that far it must not change any more) */ const M = symActive() ? symMats() : [null], BIG = [-1e12, -1e12, 1e12, 1e12];
+  const tip = 1.5 * w; let sT = Math.min(c[Math.min(iS, m - 1)] - (AIR_JOIN + 0.3) * w, L - tip); /* (the layers are cut up to AIR_JOIN widths past it, with their sides set by 0.3 widths more: that far it must not change any more) */
   const pd = lb.pd && lb.pr, tl = lb.tl && lb.tx, hRm = 0.5 * w * (pd ? 1.35 : 1) * (tl ? 1.6 : 1) * (lb.pz ? 1.375 : 1) * 1.13, pad = (AF_OFF ? Math.max(1.4 * w, hRm * (1 + 0.7 * (pd ? 1.9 : 1)) + (tl ? 0.45 * hRm : 0)) : Math.max(hRm * 1.45 * (tl ? 1.45 : 1), lb.sp ? w : 0)) + AIR_JOIN * w + 4 / view.s; /* (the field ends at 1.4 times the half-width: no overspray beyond) */
-  const rectOf = (s0, s1) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
+  const rectOf = (s0, s1, Ms = M) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
-    return worldRectDev(box, pad, R, M); };
-  const paint1 = (t, s0, s1, noEnd, tS, tE) => { worldXf(t, R); for (const [i, mm] of M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
+    return worldRectDev(box, pad, R, Ms); };
+  const paint1 = (t, s0, s1, noEnd, tS, tE, G) => { worldXf(t, R); if (G && G.at) { const T = t.getTransform(); t.setTransform(T.a, T.b, T.c, T.d, T.e - G.at.x, T.f - G.at.y); } for (const [i, mm] of G ? G.ids : M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
   if (L - a0 > 1.2 * w) { const Fl = secFrame(P, h, a0, L, false); for (const k of airTurns({ ...Fl, L: Fl.Ls }, w)) { const pos = Fl.U[k] * L; if (pos <= A.s0 + 2 * h || turns.some((q) => Math.abs(q - pos) < 0.6 * w)) continue; turns.push(pos); if (pos < sStab) A.turns.push(pos); } }
   turns.sort((x, y) => x - y);
   for (let i = turns.length - 1; i >= 0; i--) if (Math.abs(sT - turns[i]) < 0.8 * w) sT = turns[i] - 0.8 * w; // no joint right beside a turn (its sides swing round there: a wedge): the stretch ends well before it, or waits until the pen is well past it
-  const paint = (t, s0, s1, noEnd) => { let a = s0; for (const q of turns) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, a === A.s0 ? A.tS : true, true); a = q; } paint1(t, a, s1, noEnd, a === A.s0 ? A.tS : true, false); };
-  let D = first ? [0, 0, R.w, R.h] : A.rect;
+  const paint = (t, s0, s1, noEnd, G) => { let a = s0; for (const q of turns) if (q > a + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, a === A.s0 ? A.tS : true, true, G); a = q; } paint1(t, a, s1, noEnd, a === A.s0 ? A.tS : true, false, G); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
+  let D = first ? [0, 0, R.w, R.h] : A.rect, laid = null;
   if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
-    const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
+    laid = [A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(A.s0, sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }); p.c.restore(); });
+    else { const t = A.bs; t.save(); paint(t, A.s0, sT, true); t.restore(); }
+    D = rectUnion(D, rectOf(A.s0, sT)); A.s0 = sT; A.tS = false; } // (sT is never a turn: those inside were cut at)
   const rt = rectOf(A.s0, L); D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
   D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
-  if (D[2] > D[0] && D[3] > D[1]) { const t = airTip(R, D, A.bs); paint(t, A.s0, L, false); worldXf(t, R); const M0 = t.getTransform(); t.restore();
-    let over = M.length > 1 || !!lb.pz || turns.length > 0 || !!(lb.dw && lb.dw[0] > 200); if (!over) { const I = M0.inverse(), q = [[D[0], D[1]], [D[2], D[1]], [D[2], D[3]], [D[0], D[3]]].map(([x, y]) => I.transformPoint(new DOMPoint(x, y))), x0 = Math.min(...q.map((v) => v.x)) - w, x1 = Math.max(...q.map((v) => v.x)) + w, y0 = Math.min(...q.map((v) => v.y)) - w, y1 = Math.max(...q.map((v) => v.y)) + w;
+  const grain = AF_OFF ? null : { gr: lb.gr === true ? 0.45 : +lb.gr || 0, q: airTone(lb).q, op: lb.op, color: ps.color }, sd0 = (ps.seed ?? ps.id) | 0;
+  if (GR && grain) { // as below, but the pictures hold the bare field: airFin keeps them with their grain and colour, only the tips get theirs anew each frame
+    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(A.s0, L, [mm]), full)), was = A.tips || []; A.tips = tips;
+    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean);
+    const join = (Q) => { for (let i = 0; i < Q.length; i++) for (let j = i + 1; j < Q.length; j++) if (rectCut(Q[i], Q[j])) { Q[i] = rectUnion(Q[i], Q[j]); Q.splice(j, 1); i = -1; break; } return Q; };
+    const box = (c, q) => c.rect(q[0], q[1], q[2] - q[0], q[3] - q[1]), mode = glaze ? "multiply" : "source-over"; worldXf(a, R); const T = a.getTransform(); screenXf(a);
+    // making grain has a fixed price, however small the part: so all parts go side by side on one sheet, and get it in one go
+    const sheet = (C) => { const W0 = Math.max(1400, ...C.map((q) => q.r[2] - q.r[0])); let x = 0, y = 0, hh = 0, W = 0; // C: [{ r (device px), g, put(t, dx, dy) }]
+      for (const q of C) { q.w = q.r[2] - q.r[0]; q.h = q.r[3] - q.r[1]; if (x + q.w > W0) { x = 0; y += hh; hh = 0; } q.X = x; q.Y = y; x += q.w; hh = Math.max(hh, q.h); W = Math.max(W, x); q.e = T.e - q.r[0] + q.X; q.f = T.f - q.r[1] + q.Y; q.seed = sd0 + GR[q.g][0][0]; }
+      const t = airTipFor(0, W, y + hh); for (const q of C) { t.save(); t.beginPath(); t.rect(q.X, q.Y, q.w, q.h); t.clip(); q.put(t, q.r[0] - q.X, q.r[1] - q.Y); t.restore(); } t.restore();
+      return airGrain(t.canvas, 0, 0, W, y + hh, T, { ...grain, over: true, cells: C }); };
+    if (laid) { const C = []; GR.forEach((ids, g) => { const p = airPics[g]; if (!p) return; const all = [p.x, p.y, p.x + p.w, p.y + p.h]; let f = airFin[g]; // the part that stays, with grain and colour: made again only where a stretch was added
+        if (!f || f.x !== p.x || f.y !== p.y || f.c.canvas.width !== p.w || f.c.canvas.height !== p.h) { const n = document.createElement("canvas"); n.width = p.w; n.height = p.h; const c = n.getContext("2d"); if (f) { c.drawImage(f.c.canvas, f.x - p.x, f.y - p.y); f.c.canvas.width = f.c.canvas.height = 0; } f = airFin[g] = { c, x: p.x, y: p.y }; }
+        for (const r of join(ids.map((q) => rectCut(rectOf(laid[0], laid[1], [q[1]]), all)).filter(Boolean))) C.push({ r, g, put: (t, dx, dy) => t.drawImage(p.c.canvas, p.x - dx, p.y - dy) }); });
+      if (C.length) { const o = sheet(C); for (const q of C) { const f = airFin[q.g], x = q.r[0] - f.x, y = q.r[1] - f.y; f.c.clearRect(x, y, q.w, q.h); f.c.drawImage(o, q.X, q.Y, q.w, q.h, x, y, q.w, q.h); } } }
+    if (Q.length) { const C = []; GR.forEach((ids, g) => { const p = airPics[g]; for (const r of join(ids.map(([i]) => tips[i]).filter(Boolean))) C.push({ r, g, put: (t, dx, dy) => { if (p) t.drawImage(p.c.canvas, p.x - dx, p.y - dy); paint(t, A.s0, L, false, { ids: ids.filter(([i]) => rectCut(tips[i], r)), at: { x: dx, y: dy } }); } }); });
+      const o = C.length ? sheet(C) : null; a.save(); screenXf(a); a.beginPath(); for (const q of Q) box(a, q); a.clip(); airLay(a, base, null, Q.reduce(rectUnion)); a.globalAlpha = grain.op ?? 1; a.globalCompositeOperation = mode;
+      GR.forEach((ids, g) => { const f = airFin[g], E = C.filter((q) => q.g === g);
+        if (f) { a.save(); if (E.length) { a.beginPath(); box(a, full); for (const q of E) box(a, q.r); a.clip("evenodd"); } a.drawImage(f.c.canvas, f.x, f.y); a.restore(); } // away from its tips: as it stands
+        for (const q of E) a.drawImage(o, q.X, q.Y, q.w, q.h, q.r[0], q.r[1], q.w, q.h); });
+      a.restore(); } }
+  else if (GR) { // only where the copies' tips are or were (everywhere else the picture stands): there the drawing below, then each picture in turn with its copies' tips
+    const full = [0, 0, R.w, R.h], tips = M.map((mm) => rectCut(rectOf(A.s0, L, [mm]), full)), was = A.tips || []; A.tips = tips;
+    const Q = first ? [full] : M.map((mm, i) => rectCut(rectUnion(rectUnion(was[i], tips[i]), laid && rectOf(laid[0], laid[1], [mm])), full)).filter(Boolean);
+    const box = (c, q) => c.rect(q[0], q[1], q[2] - q[0], q[3] - q[1]);
+    if (Q.length) { a.save(); screenXf(a); a.beginPath(); for (const q of Q) box(a, q); a.clip(); const d = Q.reduce(rectUnion); airLay(a, base, null, d);
+      GR.forEach((ids, g) => { const p = airPics[g], near = ids.filter(([i]) => tips[i]), e = near.reduce((q, [i]) => rectUnion(q, tips[i]), null);
+        if (p) { a.save(); a.globalAlpha = 1; a.globalCompositeOperation = glaze ? "multiply" : "source-over"; if (e) { a.beginPath(); box(a, full); box(a, e); a.clip("evenodd"); } a.drawImage(p.c.canvas, p.x, p.y); a.restore(); } // away from its tips: straight on
+        if (e) { const t = airTipFor(g, e[2] - e[0], e[3] - e[1]); if (p) t.drawImage(p.c.canvas, p.x - e[0], p.y - e[1]); paint(t, A.s0, L, false, { ids: near, at: { x: e[0], y: e[1] } }); t.restore();
+          a.globalAlpha = 1; a.globalCompositeOperation = glaze ? "multiply" : "source-over"; a.drawImage(t.canvas, 0, 0, e[2] - e[0], e[3] - e[1], e[0], e[1], e[2] - e[0], e[3] - e[1]); a.globalCompositeOperation = "source-over"; } });
+      a.restore(); } }
+  else if (D[2] > D[0] && D[3] > D[1]) { const t = airTip(R, D, A.bs); paint(t, A.s0, L, false); worldXf(t, R); const M0 = t.getTransform(); t.restore();
+    let over = !!lb.pz || turns.length > 0 || !!(lb.dw && lb.dw[0] > 200); if (!over) { const I = M0.inverse(), q = [[D[0], D[1]], [D[2], D[1]], [D[2], D[3]], [D[0], D[3]]].map(([x, y]) => I.transformPoint(new DOMPoint(x, y))), x0 = Math.min(...q.map((v) => v.x)) - w, x1 = Math.max(...q.map((v) => v.x)) + w, y0 = Math.min(...q.map((v) => v.y)) - w, y1 = Math.max(...q.map((v) => v.y)) + w;
       let out = false; for (let i = m - 1; i >= 0; i--) { const inn = P[2 * i] >= x0 && P[2 * i] <= x1 && P[2 * i + 1] >= y0 && P[2 * i + 1] <= y1; if (!inn) out = true; else if (out) { over = true; break; } } if (!over && !out && L > 4 * w) over = true; } // does the stroke come back to the part drawn again?
-    airLay(a, base, t, D, glaze, AF_OFF ? null : { over, M: M0, gr: lb.gr === true ? 0.45 : +lb.gr || 0, seed: (ps.seed ?? ps.id) | 0, q: airTone(lb).q, op: lb.op, color: ps.color }); } // the tip, at the pen
+    airLay(a, base, t, D, glaze, grain && { ...grain, over, M: M0, seed: sd0 }); } // the tip, at the pen
   if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; }
 }
 const rectUnion = (A, B) => !A ? B : !B ? A : [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
@@ -2629,9 +2679,11 @@ function liveAcc(a, base, R) {
   if (D[2] - D[0] < R.w || D[3] - D[1] < R.h) { const v = R.v, k = R.r * v.s, co = Math.cos(v.r || 0), si = Math.sin(v.r || 0), X = [], Y = []; // the redrawn part in world units: pieces outside it are skipped
     for (const [x, y] of [[D[0], D[1]], [D[2], D[1]], [D[2], D[3]], [D[0], D[3]]]) { const dx = (x - R.r * v.x) / k, dy = (y - R.r * v.y) / k; X.push(co * dx + si * dy); Y.push(-si * dx + co * dy); }
     S.ps.vis = [Math.min(...X), Math.min(...Y), Math.max(...X), Math.max(...Y)]; }
-  if (own) { const gl = airGlaze(S), t = airTip(R, D), t0 = perf.on ? performance.now() : 0; S.ps.vis ||= [-1e12, -1e12, 1e12, 1e12]; worldXf(t, R);
-    for (const mm of symActive() ? symMats() : [null]) drawBrushStroke(t, mm ? { ...S.ps, pts: applyM(mm, S.ps.pts) } : S.ps, S.lb, undefined, undefined, gl ? 1 : undefined);
-    t.restore(); airLay(a, base, t, D, gl); if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; } }
+  if (own) { const gl = airGlaze(S), t0 = perf.on ? performance.now() : 0; S.ps.vis ||= [-1e12, -1e12, 1e12, 1e12];
+    airGroups(symActive() ? symMats() : [null]).forEach((ids, g) => { const t = airTip(R, D); worldXf(t, R);
+      for (const [i, mm] of ids) drawBrushStroke(t, mm ? { ...S.ps, seed: S.ps.seed + i, pts: applyM(mm, S.ps.pts) } : S.ps, S.lb, undefined, undefined, gl ? 1 : undefined);
+      t.restore(); airLay(a, g ? null : base, t, D, gl); });
+    if (perf.on) { perf.liveMs += performance.now() - t0; perf.lives++; } }
   else { worldXf(a, R); drawLivePen(a, S); a.restore(); }
   delete S.ps.vis;
 }
@@ -4122,7 +4174,7 @@ function endGesture(e) {
       const gen = shapeGen(cvRec), base = { id: 0, color: ink, width, smooth: false, pts: gen.pts, brush: b, shape: cvRec }, all = symActive() ? symStrokes(base) : [base];
       geomEdit(`pen → CV curve (${cvRec.cvs.length / 2} CVs)`, active, [], all, false); timing.op = `pen → CV curve: ${cvRec.cvs.length / 2} CVs within ${penFair()} px`;
       if (b && b.kind === "watercolor") wcWetJoin(all.map((r) => r.id));
-    } else if (symActive()) { const all = symStrokes({ id: 0, color: ink, width, smooth: true, pts: g.pts.flat(), brush: b }); geomEdit(`stroke ×${all.length} (symmetry)`, active, [], all, false); if (b && b.kind === "watercolor") wcWetJoin(all.map((r) => r.id)); }
+    } else if (symActive()) { const all = symStrokes({ id: 0, color: ink, width, smooth: true, pts: g.pts.flat(), brush: b }); geomEdit(`stroke ×${all.length} (symmetry)`, active, [], all, false); for (const r of all) idUsed(r.id); if (b && b.kind === "watercolor") wcWetJoin(all.map((r) => r.id)); }
     else {
       const id = edit("add stroke", () => withF64(g.pts.flat(), (p) => { const id = W.fc_add_stroke(p, g.pts.length, 1, rgbOf(ink), width) >>> 0; idUsed(id); if (b) brushesOf(cur()).set(id, b); return id; }));
       push({ t: "stroke", layer: active, id });
