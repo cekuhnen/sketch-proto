@@ -784,7 +784,7 @@ async function importModel(file, n = 0) {
   m3AddModel(model, E, name, n);
 }
 const m3NewModel = (o) => ({ mid: m3Uid(), ...o, style: "clay", spin: 0, light: 135, lock: false, cam: { proj: "persp", lens: 50, az: 35 * DEG, el: 22 * DEG, roll: 0, target: [0, 0, 0], dist: 1 } });
-function m3AddModel(model, E, name, n = 0) { // a model just read (a GLB file or a library shape) onto the canvas, framed, with the Camera tool
+function m3AddModel(model, E, name, n = 0, near = null) { // a model just read (a GLB file or a library shape) onto the canvas, framed, with the Camera tool (near: { at, ppm }: its centre there, drawn at ppm canvas units per metre)
   model.cam = m3Frame(E, model.cam, M3_W / M3_H); if (model.wide) model.cam.dist *= model.wide; /* (the shaded look: room in the picture for the shadows) */
   const mats = E.meshes.flatMap(({ mat }) => [].concat(mat)).filter(Boolean), cols = new Set(mats.map((x) => x.color ? x.color.getHex() : 0));
   if (mats.some((x) => x.map || x.vertexColors) || cols.size > 1) model.style = "color"; // a model with textures or its own colours opens showing them
@@ -801,6 +801,7 @@ function m3AddModel(model, E, name, n = 0) { // a model just read (a GLB file or
     const c = mPt(ref.m, [ref.w / 2, ref.h / 2]), hgt = (g) => m3ShapeWH(g)[1] / 1000, hw = (g) => m3ShapeWH(g)[0] / 2000; /* half its width, turned any way */
     at = [c[0] + (hw(ref.model.gen) + hw(model.gen) + 0.03) * ppm, c[1] + (hgt(ref.model.gen) - hgt(model.gen)) / 2 * ppm];
   }
+  if (near && !ref) { s0 = near.ppm * model.cam.dist * Math.tan(m3Fov(model.cam) / 2) / (M3_H / 2); at = near.at; } /* (the picture's scale: canvas units per metre at the model's centre, which is the picture's centre) */
   const im = { id: imgUid++, name, w: M3_W, h: M3_H, alpha: true, model, m: [s0, 0, 0, s0, at[0] - s0 * M3_W / 2, at[1] - s0 * M3_H / 2] };
   im.src = m3RenderNow(im);
   const from = imgCopy(L); imgsOf(L).push(im); push({ t: "imgs", layer: L.id, label: "add 3D model", from, to: imgCopy(L) });
@@ -833,6 +834,7 @@ const M3_SHAPES = {
   chair: { name: "Chair", f: [["h", "seat H", 450], ["w", "W", 450], ["d", "D", 420], ["back", "back H", 850], ["leg", "leg", 30]], tip: { h: "height of the seat top", back: "height of the backrest top", leg: "square leg size" } },
   room: { name: "Room", f: [["w", "W", 4000], ["d", "D", 3500], ["h", "H", 2600], ["wall", "wall", 120], ["doorW", "door W", 900, { min: 0 }], ["doorH", "door H", 2100, { min: 0 }], ["winW", "window W", 1500, { min: 0 }], ["winH", "window H", 1200, { min: 0 }], ["sill", "sill", 900, { min: 0 }], ["walls", "walls", 2, { n: true, min: 1, max: 3 }]],
     tip: { w: "inside width", d: "inside depth", h: "inside height", doorW: "door width, in the left wall (0: no door)", doorH: "door height", winW: "window width, in the back wall (0: no window)", winH: "window height", sill: "height of the window sill above the floor", walls: "1: the back wall only, 2: back and left (a corner, open toward the camera), 3: back, left and right" } },
+  revolve: { name: "Revolved shape", f: [["h", "H", 100], ["d", "Ø", 100]], tip: { h: "height: the profile is stretched to it", d: "largest diameter: the profile is widened to it" } }, /* a profile drawn on the canvas, turned about its axis (gen.prof, see m3ProfileFrom) */
   study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* objects in a row on one ground, in the shaded look: a cube to start with, more added from the Camera bar (gen.items) */
 };
 const M3_STUDY = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cylinderH: "Lying cylinder", cone: "Cone", bottle: "Bottle" }, M3_STUDY_MAX = 6;
@@ -956,6 +958,11 @@ function m3Shape(THREE, gen) {
       };
       if (n >= 2) side(-W / 2 - t, true); if (n >= 3) side(W / 2, false); break;
     }
+    case "revolve": { // the drawn profile's runs (mm, r from the axis, y up), stretched to the sizes in the Camera bar
+      const sx = p.d / (gen.d0 || p.d), sy = p.h / (gen.h0 || p.h);
+      for (const run of gen.prof || []) if (run.length >= 2) lathe(run.map(([r, y]) => [Math.max(0, r * sx), y * sy]));
+      if (!g.children.length) throw new Error("the profile is empty"); break;
+    }
     case "study": { // the study's objects in a row (their default sizes), standing on one ground, centred
       const parts = m3StudyItems(gen).map((k) => ({ k, w: m3StudyWH(k)[0] }));
       let x = -(parts.reduce((s, q) => s + q.w, 0) + p.gap * (parts.length - 1)) / 2;
@@ -971,7 +978,7 @@ function m3ShapeWH(gen) { // [width turned any way, height] in mm: to set shapes
   const p = m3ShapeFix(gen.kind, gen.p), k = gen.kind;
   if (k === "box" || k === "chair" || k === "room") return [Math.hypot(p.w, p.d) + (k === "room" ? 2 * p.wall : 0), k === "chair" ? p.back : p.h + (k === "room" ? p.wall : 0)];
   if (k === "study") { const it = m3StudyItems(gen).map(m3StudyWH); return [it.reduce((s, q) => s + q[0], 0) + (it.length - 1) * p.gap, Math.max(...it.map((q) => q[1]))]; }
-  if (!["cylinder", "sphere", "cone", "bottle", "flask", "cup", "bowl"].includes(k) && M3.lib) { const b = new M3.lib.THREE.Box3().setFromObject(m3Shape(M3.lib.THREE, gen)); return [Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) * 1000, (b.max.y - b.min.y) * 1000]; }
+  if (!["cylinder", "sphere", "cone", "bottle", "flask", "cup", "bowl", "revolve"].includes(k) && M3.lib) { const b = new M3.lib.THREE.Box3().setFromObject(m3Shape(M3.lib.THREE, gen)); return [Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) * 1000, (b.max.y - b.min.y) * 1000]; }
   return [p.d, k === "sphere" ? p.d : p.h];
 }
 async function insertShape(kind, n = 0) {
@@ -1021,6 +1028,75 @@ async function m3StudyEdit(fn, label) {
   $("camShape").dataset.key = ""; m3ShapeUI(m3Target());
 }
 
+// ── Revolve: a profile drawn on the canvas turned into a 3D shape ── Draw half the outline beside an imaginary vertical
+// axis (a bottle: from the middle of its top, down its side, to the middle of its base), select it and tap Revolve. The
+// axis is the vertical through the side of the profile its ends are nearest to (a closed profile: the side it runs along);
+// ends that stop short of the axis are closed with a flat disc. Sharp corners stay crisp edges, freehand wobble is evened
+// out. Real size: the drawing's scale (1:N) gives the millimetres. Several strokes (lines and curves) make one profile.
+function m3Rdp(P, tol) { // Douglas–Peucker on [[x, y], …]
+  if (P.length < 3) return P.slice(); const keep = new Uint8Array(P.length); keep[0] = keep[P.length - 1] = 1; const st = [[0, P.length - 1]];
+  while (st.length) { const [a, b] = st.pop(), [ax, ay] = P[a], dx = P[b][0] - ax, dy = P[b][1] - ay, L = Math.hypot(dx, dy) || 1e-9; let bi = -1, bd = tol;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs((P[i][0] - ax) * dy - (P[i][1] - ay) * dx) / L; if (d > bd) { bd = d; bi = i; } }
+    if (bi > 0) { keep[bi] = 1; st.push([a, bi], [bi, b]); } }
+  return P.filter((_, i) => keep[i]);
+}
+function m3ProfileFrom(D) { // selected strokes → { prof: runs of [r, y] (mm), h0, d0, box, left (axis on the left), rc (largest radius, canvas units) } or { err }
+  const k = (units.unit === "px" ? 1 : units.scale) / PX_MM; // real mm per canvas unit
+  const polys = []; for (const d of D) { const g = d.shape ? shapeGen(d.shape) : { pts: d.pts, smooth: d.smooth }, P = g.smooth ? curveDense(g.pts, 1) : g.pts; if (P.length >= 4) polys.push(P); }
+  if (!polys.length) return { err: "Revolve: select the profile first (half the outline, beside its axis)." };
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const P of polys) for (let i = 0; i < P.length; i += 2) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); }
+  const W = x1 - x0, H = y1 - y0, S = Math.max(W, H); if (W * k < 1 || H * k < 1) return { err: "Revolve: the profile is too flat — it needs a width and a height." };
+  // free ends: where no other stroke's end meets it (several strokes make one outline)
+  const meet = S * 0.02, ends = [];
+  polys.forEach((P, j) => { const n = P.length / 2; if (isClosed(P)) return;
+    for (const i of [0, n - 1]) { const x = P[2 * i], y = P[2 * i + 1];
+      if (polys.some((O, o) => (o !== j || n > 2) && !isClosed(O) && [0, O.length / 2 - 1].some((q) => !(o === j && q === i) && Math.hypot(O[2 * q] - x, O[2 * q + 1] - y) < meet))) continue;
+      let m = i ? n - 2 : 1; while (m > 0 && m < n - 1 && Math.hypot(P[2 * m] - x, P[2 * m + 1] - y) < S * 0.02) m += i ? -1 : 1; /* the end's direction, over a little of the stroke */
+      const dx = x - P[2 * m], dy = y - P[2 * m + 1], l = Math.hypot(dx, dy) || 1; ends.push({ j, i, x, y, tx: dx / l }); } });
+  // which side the axis is on: the free ends that reach a side heading across (an outline comes in to its axis level);
+  // with none (a closed outline), the side it runs along
+  let sL = 0, sR = 0; const near = W * 0.15;
+  for (const e of ends) { if (e.x - x0 < near) sL += Math.max(0.05, -e.tx); if (x1 - e.x < near) sR += Math.max(0.05, e.tx); }
+  if (!ends.length) for (const P of polys) for (let i = 0; i < P.length / 2 - 1; i++) { const l = Math.hypot(P[2 * i + 2] - P[2 * i], P[2 * i + 3] - P[2 * i + 1]), e = W * 0.04;
+    if (P[2 * i] - x0 < e && P[2 * i + 2] - x0 < e) sL += l; if (x1 - P[2 * i] < e && x1 - P[2 * i + 2] < e) sR += l; }
+  const left = sL >= sR, ax = left ? x0 : x1, r = (x) => Math.max(0, (left ? x - ax : ax - x) * k), Y = (y) => (y1 - y) * k;
+  const tol = Math.max(0.15, S * k * 0.003), runs = [], turn = Math.cos(45 * DEG), onAx = W * 0.1;
+  // free ends: onto the axis when they nearly reach it; two loose ends near each other (a rim) joined; the rest closed with a flat disc
+  const loose = ends.filter((e) => Math.abs(e.x - ax) >= onAx), done = new Set();
+  for (const e of loose) { if (done.has(e)) continue; done.add(e);
+    const o = loose.filter((f) => !done.has(f)).sort((a, b) => Math.hypot(a.x - e.x, a.y - e.y) - Math.hypot(b.x - e.x, b.y - e.y))[0];
+    if (o && Math.hypot(o.x - e.x, o.y - e.y) < S * 0.15) { done.add(o); runs.push([[r(e.x), Y(e.y)], [r(o.x), Y(o.y)]]); }
+    else runs.push([[r(e.x), Y(e.y)], [0, Y(e.y)]]); }
+  polys.forEach((P, j) => {
+    let Q = []; for (let i = 0; i < P.length; i += 2) Q.push([r(P[i]), Y(P[i + 1])]);
+    for (const e of ends) if (e.j === j && Math.abs(e.x - ax) < onAx) Q[e.i ? Q.length - 1 : 0][0] = 0;
+    Q = m3Rdp(Q, tol); let cur = [Q[0]];
+    for (let i = 1; i < Q.length; i++) { const p = Q[i]; cur.push(p);
+      if (p[0] < tol && Q[i - 1][0] < tol) { cur.pop(); if (cur.length >= 2) runs.push(cur); cur = [p]; continue; } /* a stretch along the axis (a closed outline's own side) adds nothing */
+      if (i < Q.length - 1) { const a = Q[i - 1], b = Q[i + 1], u = [p[0] - a[0], p[1] - a[1]], v = [b[0] - p[0], b[1] - p[1]], lu = Math.hypot(...u), lv = Math.hypot(...v);
+        if (lu && lv && (u[0] * v[0] + u[1] * v[1]) / lu / lv < turn) { runs.push(cur); cur = [p]; } } } /* a sharp corner: a crisp edge between two runs */
+    if (cur.length >= 2) runs.push(cur);
+  });
+  const step = Math.max(0.3, S * k / 160), out = [];
+  for (const run of runs) { let P = run; if (P.length >= 3) { const d = curveDense(P.flat(), step), Q = []; for (let i = 0; i < d.length; i += 2) Q.push([Math.max(0, d[i]), d[i + 1]]); P = Q; } /* through the kept points, smoothly */
+    if (P.length > 240) { const f = (P.length - 1) / 239; P = Array.from({ length: 240 }, (_, i) => P[Math.round(i * f)]); }
+    out.push(P.map(([a, b]) => [Math.round(a * 100) / 100, Math.round(b * 100) / 100])); }
+  let rmax = 0, ymax = 0; for (const P of out) for (const [a, b] of P) { rmax = Math.max(rmax, a); ymax = Math.max(ymax, b); }
+  if (rmax < 0.5) return { err: "Revolve: the profile lies on its axis — draw it beside the axis." };
+  return { prof: out, h0: ymax, d0: 2 * rmax, box: [x0, y0, x1, y1], left, rc: rmax / k };
+}
+async function revolveSelection() {
+  const D = selectedStrokes(); if (!D.length) { toast("Revolve: select a profile first — half the outline, drawn beside its axis."); return; }
+  const P = m3ProfileFrom(D); if (P.err) { toast(P.err); return; }
+  try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
+  const r1 = (v) => Math.round(v * 10) / 10, model = m3NewModel({ gen: { kind: "revolve", p: { h: r1(P.h0), d: r1(P.d0) }, prof: P.prof, h0: P.h0, d0: P.d0 } });
+  let E; try { E = await m3Entry(model); } catch (e) { toast(`The profile couldn't be revolved (${e.message}).`); return; }
+  const k = (units.unit === "px" ? 1 : units.scale) / PX_MM, [x0, y0, x1, y1] = P.box, side = P.left ? 1 : -1; /* beside the profile, away from its axis, at its drawn size */
+  const at = [(P.left ? x1 : x0) + side * (P.rc * 1.3 + 24 / view.s), (y0 + y1) / 2];
+  m3AddModel(model, E, "Revolved shape", 0, { at, ppm: 1000 / k });
+  toast(`Revolved about the ${P.left ? "left" : "right"} edge of the profile: Ø ${r1(P.d0)} × ${r1(P.h0)} mm. Drag to orbit; sizes and the shaded look are in the Camera bar. Change the profile and Revolve again for a new version.`);
+}
+$("selRevolve").onclick = () => revolveSelection();
 // ── which model the Camera works on: the one tapped, the selected image, else the top model on the active layer ──
 function m3Target(wx, wy) {
   const L = cur(); if (!L || L.kind !== "paint") return null;
