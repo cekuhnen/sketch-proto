@@ -29,7 +29,8 @@ async function m3Entry(model) {
   else { const gltf = await new Promise((res, rej) => new GLTFLoader().parse(bufFromB64(model.glb), "", res, (e) => rej(e instanceof Error ? e : new Error(String(e && e.message || e))))); inner = gltf.scene || (gltf.scenes && gltf.scenes[0]); }
   if (!inner) throw new Error("no scene in the file");
   const box = new THREE.Box3().setFromObject(inner); if (box.isEmpty()) throw new Error("the model has no geometry");
-  const c = box.getCenter(new THREE.Vector3()), radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
+  const study = !!(model.gen && model.gen.kind === "study"), pin = study && Array.isArray(model.gen.c) ? new THREE.Vector3(...model.gen.c) : null; /* an arranged study keeps its centre: objects move, the view stays */
+  const c = pin || box.getCenter(new THREE.Vector3()), radius = pin ? Math.max(...[0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => c.distanceTo(new THREE.Vector3(i ? box.max.x : box.min.x, j ? box.max.y : box.min.y, k ? box.max.z : box.min.z)))))) || 1 : box.getBoundingSphere(new THREE.Sphere()).radius || 1;
   inner.position.sub(c); const root = new THREE.Group(); root.add(inner);
   const meshes = []; root.traverse((o) => { if (o.isMesh) { if (o.geometry && !o.geometry.getAttribute("normal") && o.geometry.getAttribute("position")) o.geometry.computeVertexNormals(); meshes.push({ o, mat: o.material }); } }); /* a model saved without normals: work them out (else it is lit black) */
   const clay = new THREE.MeshStandardMaterial({ color: 0xd9d5cd, roughness: 0.85, metalness: 0, side: THREE.DoubleSide }); // both sides: exports often have faces turned the wrong way
@@ -48,7 +49,7 @@ async function m3Entry(model) {
   const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), capMat); cap.renderOrder = 2; cap.visible = false; root.add(cap);
   const cutLine = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x26262a })); cutLine.renderOrder = 3; cutLine.visible = false; root.add(cutLine); // the section outline
   const silLine = new THREE.LineSegments(new THREE.BufferGeometry(), line); silLine.visible = false; root.add(silLine); // silhouettes of smooth surfaces (Edges, Ghost), clipped like the edges
-  const E = { root, radius, floor: box.min.y - c.y, meshes, edges, clay, depth, line, writers, sBack, sFront, cap, capMat, capDepth, capStencil, cutLine, cutKey: null, cutSegs: null, local: null, hatch: null, silLine, silSegs: null, adj: null };
+  const E = { root, radius, c: [c.x, c.y, c.z], floor: study ? -c.y : box.min.y - c.y, meshes, edges, clay, depth, line, writers, sBack, sFront, cap, capMat, capDepth, capStencil, cutLine, cutKey: null, cutSegs: null, local: null, hatch: null, silLine, silSegs: null, adj: null };
   M3.cache.set(model.mid, E); return E;
 }
 // the meshes' triangles in the model's own frame (it turns with the turntable, so does the section): read once
@@ -838,9 +839,14 @@ const M3_SHAPES = {
   extrude: { name: "Extruded shape", f: [["w", "W", 100], ["h", "H", 100], ["dz", "depth", 40], ["r", "edge", 0, { min: 0 }]], tip: { w: "width: the outline is stretched to it", h: "height: the outline is stretched to it", dz: "how far the outline is pushed back (its thickness)", r: "radius of the rounded edges round the front and back faces (0: sharp)" } }, /* an outline drawn on the canvas, pushed back into a solid (gen.loops, see m3OutlineFrom) */
   study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* objects in a row on one ground, in the shaded look: a cube to start with, more added from the Camera bar (gen.items) */
 };
-const M3_STUDY = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cylinderH: "Lying cylinder", cone: "Cone", bottle: "Bottle" }, M3_STUDY_MAX = 6;
-const m3StudyItems = (gen) => (Array.isArray(gen.items) && gen.items.length ? gen.items.filter((k) => M3_STUDY[k]) : ["sphere", "box", "cylinder", "bottle"]); /* (none stored: a study from before they could be chosen) */
-const m3StudyWH = (k) => { const p = m3ShapeDefaults(k); return [k === "box" ? p.w : p.d, k === "sphere" || k === "cylinderH" ? p.d : p.h]; }; /* an object's width along the row and its height (mm) */
+const M3_STUDY = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cylinderH: "Lying cylinder", cone: "Cone", bottle: "Bottle" }, M3_STUDY_MAX = 8;
+/* a study's objects: a form from the list ("box"), or { k, g: an own shape's gen (k "shape"), name, at: [x, z] mm on the ground, turn, tilt (°), lift (mm) } */
+const m3SItem = (it) => typeof it === "string" ? { k: it } : it && typeof it === "object" ? it : null;
+const m3StudyOk = (it) => !!it && (!!M3_STUDY[it.k] || (it.k === "shape" && !!it.g && !!M3_SHAPES[it.g.kind] && it.g.kind !== "study"));
+const m3StudyItems = (gen) => (Array.isArray(gen.items) && gen.items.length ? gen.items : ["sphere", "box", "cylinder", "bottle"]).map(m3SItem).filter(m3StudyOk); /* (none stored: a study from before they could be chosen) */
+const m3StudyGen = (it) => it.g || { kind: it.k, p: m3ShapeDefaults(it.k) };
+const m3StudyName = (it) => it.k === "shape" ? it.name || M3_SHAPES[it.g.kind].name : M3_STUDY[it.k];
+const m3StudyWH = (it) => { if (it.k === "shape") return m3ShapeWH(it.g); const k = it.k, p = m3ShapeDefaults(k); return [k === "box" ? p.w : p.d, k === "sphere" || k === "cylinderH" ? p.d : p.h]; }; /* an object's width along the row and its height (mm) */
 const m3ShapeDefaults = (kind) => Object.fromEntries(M3_SHAPES[kind].f.map(([k, , v]) => [k, v]));
 function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at least 1 mm; a neck narrower than the body, …)
   const p = { ...m3ShapeDefaults(kind), ...p0 };
@@ -976,10 +982,16 @@ function m3Shape(THREE, gen) {
         geo.translate(0, 0, -dz / 2); m3Crease(geo, 40); addm(geo); });
       if (!g.children.length) throw new Error("the outline is empty"); break;
     }
-    case "study": { // the study's objects in a row (their default sizes), standing on one ground, centred
-      const parts = m3StudyItems(gen).map((k) => ({ k, w: m3StudyWH(k)[0] }));
-      let x = -(parts.reduce((s, q) => s + q.w, 0) + p.gap * (parts.length - 1)) / 2;
-      for (const q of parts) { const o = m3Shape(THREE, { kind: q.k, p: m3ShapeDefaults(q.k) }); x += q.w / 2; o.position.x = x * u; x += q.w / 2 + p.gap; g.add(o); }
+    case "study": { // the study's objects on one ground: where they were put (at), else in a row (centred; after the placed ones, right of them)
+      const its = m3StudyItems(gen), W = its.map((it) => m3StudyWH(it)[0]); let x;
+      if (its.some((it) => it.at)) { x = -Infinity; its.forEach((it, i) => { if (it.at) x = Math.max(x, it.at[0] + W[i] / 2); }); x += p.gap; }
+      else x = -(W.reduce((a, w) => a + w, 0) + p.gap * (its.length - 1)) / 2;
+      its.forEach((it, i) => {
+        const o = m3Shape(THREE, m3StudyGen(it)); let px, pz = 0;
+        if (it.at) [px, pz] = it.at; else { px = x + W[i] / 2; x += W[i] + p.gap; }
+        o.rotation.set((it.tilt || 0) * DEG, (it.turn || 0) * DEG, 0, "YXZ"); o.position.set(px * u, 0, pz * u); o.updateMatrixWorld(true); /* tilted about its own across axis, then turned */
+        o.position.y = -new THREE.Box3().setFromObject(o).min.y + (it.lift || 0) * u; o.userData.si = i; g.add(o); /* resting on the ground (its lowest point), lifted above it */
+      });
       break;
     }
     default: throw new Error(`unknown shape “${gen.kind}”`);
@@ -1172,6 +1184,87 @@ async function revolveSelection() {
   toast(`Revolved about the ${P.left ? "left" : "right"} edge of the profile: Ø ${r1(P.d0)} × ${r1(P.h0)} mm. Drag to orbit; sizes and the shaded look are in the Camera bar. Change the profile and Revolve again for a new version.`);
 }
 $("selRevolve").onclick = () => revolveSelection();
+// ── arranging a study's objects ── drag an object to move it across the ground (the view stays: the study keeps its
+// centre, gen.c); tap one to pick it: its turn, tilt (about its own across axis; it rests on its lowest point) and lift are
+// in the Camera bar. Each change is one undo step. "+ your shape" adds a revolved, extruded or library shape from the drawing.
+M3.sobj = null; // the picked object: { im: image id, i: its index }
+const m3StudyOf = (T) => { const m = T && T.im.model; return m && m.gen && m.gen.kind === "study" && !m.lock ? m : null; };
+function m3StudyRay(T) { // the study's camera as it is: a ray (world) through a canvas point; inv: world → the study's own frame
+  const im = T.im, E = M3.cache.get(im.model.mid); if (!E || !M3.lib) return null;
+  let S; try { S = m3Setup(im, 0.25); } catch { return null; } S.scene.remove(E.root);
+  const { THREE } = M3.lib, inner = E.root.children[0]; E.root.updateMatrixWorld(true);
+  const P = S.C.projectionMatrixInverse.clone(), Wm = S.C.matrixWorld.clone(), PV = new THREE.Matrix4().multiplyMatrices(S.C.projectionMatrix, S.C.matrixWorldInverse), iv = invM(im.m);
+  const ray = (x, y) => { const q = mPt(iv, [x, y]), nx = q[0] / im.w * 2 - 1, ny = 1 - q[1] / im.h * 2, a = new THREE.Vector3(nx, ny, -1).applyMatrix4(P).applyMatrix4(Wm), b = new THREE.Vector3(nx, ny, 1).applyMatrix4(P).applyMatrix4(Wm); return new THREE.Ray(a, b.sub(a).normalize()); };
+  const toCanvas = (v) => { const q = v.clone().applyMatrix4(PV); return mPt(im.m, [(q.x + 1) / 2 * im.w, (1 - q.y) / 2 * im.h]); };
+  return { THREE, E, inner, inv: inner.matrixWorld.clone().invert(), ray, toCanvas };
+}
+function m3StudyPick(R, wx, wy) {
+  const rc = new R.THREE.Raycaster(); rc.ray.copy(R.ray(wx, wy));
+  for (const h of rc.intersectObjects(R.E.meshes.map((x) => x.o), false)) { let o = h.object; while (o && o.userData.si == null) o = o.parent; if (o) return { i: o.userData.si, o, p: h.point }; }
+  return null;
+}
+async function m3StudyCommit(L, im, edit, label, from = null) { // the study's items (each where it now stands) → edit → rebuilt, the camera and centre kept
+  const m0 = im.model, E = M3.cache.get(m0.mid); if (!E) return;
+  const objs = E.root.children[0].children.filter((o) => o.userData.si != null), r1 = (v) => Math.round(v * 10) / 10;
+  const items = m3StudyItems(m0.gen).map((it, i) => { const o = objs.find((x) => x.userData.si === i), n = { ...it }; if (!n.at && o) n.at = [r1(o.position.x * 1000), r1(o.position.z * 1000)]; return n; });
+  if (edit(items) === false) return;
+  const nm = { ...m0, gen: { ...m0.gen, items, c: m0.gen.c || E.c }, mid: m3Uid() };
+  try { await m3Entry(nm); } catch (e) { toast(`The study couldn't be built (${e.message}).`); return; }
+  const f = from || imgCopy(L); im.model = nm; try { im.src = m3RenderNow(im); } catch (e) { toast(`The study couldn't be drawn (${e.message}).`); return; }
+  im.data = null; im._mark = null; docVer++; push({ t: "imgs", layer: L.id, label, from: f, to: imgCopy(L) }); timing.op = label; changed(); camUI(); draw();
+}
+function m3StudyDown(e, wx, wy, T) { // Camera tool on a study: an object under the pointer is picked and dragged (else null: orbit as usual)
+  if (!m3StudyOf(T) || e.shiftKey || e.altKey || !M3.cache.get(T.im.model.mid)) return false;
+  const R = m3StudyRay(T), h = R && m3StudyPick(R, wx, wy);
+  if (!h) { if (M3.sobj && M3.sobj.im === T.im.id) { M3.sobj = null; camUI(); } return false; }
+  M3.sobj = { im: T.im.id, i: h.i }; pxSel = { layer: T.L.id, kind: "img", id: T.im.id };
+  const lp = h.p.clone().applyMatrix4(R.inv);
+  live = { kind: "cam3d", L: T.L, im: T.im, mode: "sobj", R, lp, pl: new R.THREE.Plane(new R.THREE.Vector3(0, 1, 0), -lp.y), o: h.o, pos0: h.o.position.clone(), i: h.i, m0: T.im.m.slice(), cam0: { ...T.im.model.cam, target: T.im.model.cam.target.slice() },
+    from: imgCopy(T.L), src0: T.im.src, x0: e.clientX, y0: e.clientY, cx: e.clientX, cy: e.clientY, ready: true };
+  cv.style.cursor = "grabbing"; camUI(); draw(); return true;
+}
+function m3StudyMove(g) { // the object follows the pointer across a level plane through where it was grabbed
+  const [wx, wy] = toWorld(g.cx, g.cy), q = g.R.ray(wx, wy).applyMatrix4(g.R.inv).intersectPlane(g.pl, new g.R.THREE.Vector3()); if (!q) return;
+  g.o.position.x = g.pos0.x + q.x - g.lp.x; g.o.position.z = g.pos0.z + q.z - g.lp.z; g.o.updateMatrixWorld(true);
+  if (g.raf) return; g.raf = requestAnimationFrame(() => { g.raf = 0; if (live !== g) return; g.im.src = m3RenderNow(g.im, 0.5); g.im._mark = null; docVer++; draw(); });
+}
+async function m3StudyUp(g) {
+  const dx = g.o.position.x - g.pos0.x, dz = g.o.position.z - g.pos0.z; g.o.position.copy(g.pos0); g.o.updateMatrixWorld(true); /* (the cached build belongs to the old state: undo shows it) */
+  const E0 = M3.cache.get(g.im.model.mid); if (E0) { E0.local = null; E0.adj = null; E0.silSegs = null; } /* (anything read from it while the object was away) */
+  if (!g.moved || Math.hypot(dx, dz) < 1e-6) { g.im.src = g.src0; g.im._mark = null; camUI(); draw(); return; } /* a tap: picked */
+  const i = g.i; await m3StudyCommit(g.L, g.im, (items) => { const it = items[i]; it.at = [Math.round((it.at[0] + dx * 1000) * 10) / 10, Math.round((it.at[1] + dz * 1000) * 10) / 10]; }, `move ${m3StudyName(m3StudyItems(g.im.model.gen)[i]).toLowerCase()}`, g.from);
+}
+function m3StudyMarkDraw(ctx, px) { // the picked object: a dashed box round it on the canvas, with its name
+  if (tool !== "camera" || maskEdit || !M3.sobj) return; const T = m3Target(), m = m3StudyOf(T); if (!m || M3.sobj.im !== T.im.id) return;
+  const im = T.im, key = `${m.mid}|${JSON.stringify(m.cam)}|${im.m}|${m.spin || 0}|${M3.sobj.i}`;
+  if (!im._mark || im._mark.key !== key) { if (live && live.kind === "cam3d" && live.mode !== "sobj") return; const R = M3.lib && m3StudyRay(T); if (!R) return;
+    const o = R.inner.children.find((x) => x.userData.si === M3.sobj.i); if (!o) return; const b = new R.THREE.Box3().setFromObject(o), P = [];
+    for (const i of [0, 1]) for (const j of [0, 1]) for (const k of [0, 1]) P.push(R.toCanvas(new R.THREE.Vector3(i ? b.max.x : b.min.x, j ? b.max.y : b.min.y, k ? b.max.z : b.min.z)));
+    im._mark = { key, b: [Math.min(...P.map((q) => q[0])), Math.min(...P.map((q) => q[1])), Math.max(...P.map((q) => q[0])), Math.max(...P.map((q) => q[1]))], name: m3StudyName(m3StudyItems(m.gen)[M3.sobj.i] || { k: "box" }) }; }
+  const [x0, y0, x1, y1] = im._mark.b, pad = 6 * px; ctx.save(); ctx.setLineDash([5 * px, 4 * px]); ctx.lineWidth = 1.5 * px; ctx.strokeStyle = "#2563b8";
+  ctx.strokeRect(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad); ctx.setLineDash([]); ctx.font = `600 ${11 * px}px system-ui,sans-serif`; ctx.fillStyle = "#2563b8"; ctx.textBaseline = "bottom"; ctx.fillText(im._mark.name, x0 - pad, y0 - pad - 3 * px); ctx.restore();
+}
+function m3ObjSet(fn, label) { // a change to the picked object (or the items), one undo step
+  const T = m3Target(), m = m3StudyOf(T); if (!m || !M3.sobj || M3.sobj.im !== T.im.id) return; const i = M3.sobj.i;
+  return m3Lib().then(() => m3Entry(m)).then(() => m3StudyCommit(T.L, T.im, (items) => items[i] ? fn(items[i], items, i) : false, label)).catch((e) => toast(`The study couldn't be changed (${e.message}).`));
+}
+$("camObjTurn").oninput = (e) => { $("camObjTurnOut").textContent = `${e.target.value}°`; };
+$("camObjTurn").onchange = (e) => m3ObjSet((it) => { it.turn = +e.target.value; }, `turn object ${e.target.value}°`);
+$("camObjTilt").oninput = (e) => { $("camObjTiltOut").textContent = `${e.target.value}°`; };
+$("camObjTilt").onchange = (e) => m3ObjSet((it) => { it.tilt = +e.target.value; }, `tilt object ${e.target.value}°`);
+$("camObjLift").onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); };
+$("camObjLift").onchange = (e) => { const v = Math.max(0, parseFloat(e.target.value) || 0); m3ObjSet((it) => { it.lift = v; }, `lift object ${v} mm`); };
+$("camObjDel").onclick = () => m3ObjSet((it, items, i) => { if (items.length <= 1) { toast("The last object stays: delete the layer to remove the study."); return false; } items.splice(i, 1); M3.sobj = null; }, "remove object");
+$("camStudyAdd").onchange = (e) => { const v = e.target.value; e.target.value = ""; if (!v) return; const [lid, iid] = v.split(":").map(Number), L = layerOf(lid), src = L && imgsOf(L).find((x) => x.id === iid);
+  if (!src || !src.model || !src.model.gen) return; const g = JSON.parse(JSON.stringify(src.model.gen));
+  m3StudyEdit((it) => it.length >= M3_STUDY_MAX ? (toast(`A study holds up to ${M3_STUDY_MAX} objects.`), null) : [...it, { k: "shape", g, name: src.name }], `add ${src.name.toLowerCase()} to the study`); };
+function m3StudyUI(T, m, sl) { // the Camera bar's object settings and "+ your shape" (camUI)
+  const st = !!(m.gen && m.gen.kind === "study"), its = st ? m3StudyItems(m.gen) : [], so = st && M3.sobj && M3.sobj.im === T.im.id && its[M3.sobj.i] ? M3.sobj.i : -1;
+  $("camObjGrp").style.display = so >= 0 ? "contents" : "none";
+  if (so >= 0) { const it = its[so]; $("camObjName").textContent = `${m3StudyName(it)}:`; sl("camObjTurn", "camObjTurnOut", Math.round(it.turn || 0), (v) => `${v}°`); sl("camObjTilt", "camObjTiltOut", Math.round(it.tilt || 0), (v) => `${v}°`); if (document.activeElement !== $("camObjLift")) $("camObjLift").value = String(+(it.lift || 0).toFixed(1)); }
+  const ad = $("camStudyAdd"), own = []; if (st) for (const L of layers) if (L.kind === "paint") for (const x of imgsOf(L)) if (x.model && x.model.gen && x.model.gen.kind !== "study" && M3_SHAPES[x.model.gen.kind]) own.push([`${L.id}:${x.id}`, `${x.name} (${L.name})`]);
+  ad.style.display = st && own.length ? "" : "none"; const key = JSON.stringify(own); if (ad.dataset.key !== key) { ad.dataset.key = key; ad.innerHTML = ""; ad.add(new Option("+ your shape…", "")); for (const [v, t] of own) ad.add(new Option(t, v)); }
+}
 // ── which model the Camera works on: the one tapped, the selected image, else the top model on the active layer ──
 function m3Target(wx, wy) {
   const L = cur(); if (!L || L.kind !== "paint") return null;
@@ -1215,6 +1308,7 @@ function camDown(e, wx, wy) {
       cv.style.cursor = "grabbing"; draw(); return; } }
   const T = m3Target(wx, wy); if (!T) { m3NoModel(); return; }
   if (T.im.model.lock) { m3Locked(); return; }
+  if (m3StudyDown(e, wx, wy, T)) return; /* a study's object: picked and moved */
   const GZ = m3Gizmo(m3Target()), hz = GZ && m3GizmoHit(GZ, wx, wy); // a handle of the axis gizmo (locked to the grid): move along that grid direction only
   if (hz) { const T2 = m3Target(); pxSel = { layer: T2.L.id, kind: "img", id: T2.im.id }; T.L = T2.L; T.im = T2.im; }
   else pxSel = { layer: T.L.id, kind: "img", id: T.im.id };
@@ -1227,6 +1321,7 @@ function camDown(e, wx, wy) {
 function camMove(g, e) {
   if (e) { g.cx = e.clientX; g.cy = e.clientY; g.dx = e.clientX - g.x0; g.dy = e.clientY - g.y0; g.moved = g.moved || Math.hypot(g.dx, g.dy) > 2; }
   if (!g.ready || !g.moved) return;
+  if (g.mode === "sobj") { m3StudyMove(g); return; }
   if (g.mode === "light") { if (!m3LightDrag(g) || g.raf) return; g.raf = requestAnimationFrame(() => { g.raf = 0; if (live !== g) return; g.im.src = m3RenderNow(g.im, 0.5); docVer++; camUI(); draw(); }); return; }
   const c = { ...g.cam0, target: g.cam0.target.slice() }, dx = g.dx || 0, dy = g.dy || 0;
   if (g.mode === "smove" || g.mode === "ground" || g.mode === "sdolly" || g.mode === "axis") { // locked to the grid: move it in the scene (its picture moves / scales; the view follows)
@@ -1253,6 +1348,7 @@ function camMove(g, e) {
 async function camUp(g) {
   cv.style.cursor = CURSORS.camera;
   if (g.raf) cancelAnimationFrame(g.raf);
+  if (g.mode === "sobj") { await m3StudyUp(g); return; }
   if (!g.moved || !g.ready) { g.im.src = g.src0; if (g.model0) g.im.model = g.model0; draw(); return; }
   g.im.src = m3RenderNow(g.im); g.im.data = null; docVer++;
   const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", axis: "move along the grid", ground: "move along the ground", sdolly: "move closer / further", light: "move the light" }[g.mode] || "camera";
@@ -1276,6 +1372,7 @@ function m3GizmoHit(G, wx, wy) {
   return best && { k: M3_AX.findIndex((x) => x.k === best.o.k), a: best.o.a, u: best.o.u, X: G.X };
 }
 function m3GizmoDraw(ctx, px) {
+  try { m3StudyMarkDraw(ctx, px); } catch (e) { console.warn("study mark:", e); }
   if (tool !== "camera" || maskEdit) return; const T = m3Target(), G = m3Gizmo(T); if (!G) return;
   const act = live && live.kind === "cam3d" && live.mode === "axis" ? live.ax : -1;
   ctx.save(); ctx.lineCap = "round"; ctx.font = `600 ${9.5 * px}px system-ui,sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -1409,7 +1506,7 @@ function camUI() {
   for (const b of $("camViews").children) b.disabled = !m;
   try { m3ShapeUI(T); } catch {}
   $("camShadeBtn").classList.toggle("on", !!(m && m.style === "shade"));
-  if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; return; }
+  if (!m) { $("camInfo").textContent = "import a 3D model or insert a 3D shape (Menu)"; $("camObjGrp").style.display = $("camStudyAdd").style.display = "none"; return; }
   $("camPersp").classList.toggle("on", m.cam.proj !== "ortho" && m.cam.proj !== "p2"); $("camP2").classList.toggle("on", m.cam.proj === "p2"); $("camOrtho").classList.toggle("on", m.cam.proj === "ortho");
   const lens = $("camLens"), lv = String(Math.round(m.cam.lens)); if (![...lens.options].some((o) => o.value === lv)) lens.add(new Option(`${lv} mm`, lv)); lens.value = lv; lens.disabled = m.cam.proj === "ortho";
   $("camStyle").value = m.style || "clay"; const shd = m.style === "shade"; $("camShadeGrp").style.display = shd ? "contents" : "none"; $("camLightLbl").style.display = shd ? "none" : "";
@@ -1424,6 +1521,7 @@ function camUI() {
     $("camDistLbl").style.display = lamp ? "" : "none"; if (lamp) sl("camDist", "camDistOut", Math.round(su.dist * 10) / 10, (v) => `${v}×`);
     $("camConsFit").style.display = m.cons ? "" : "none"; $("camStudySeg").style.display = st ? "" : "none";
     if (st) for (const b of $("camStudySeg").children) b.disabled = b.dataset.add ? n >= M3_STUDY_MAX : n <= 1; }
+  m3StudyUI(T, m, sl);
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
   const E = M3.cache.get(m.mid), at = m.scene && cgrid.cam && m.scene.at, k = m3CPM(), mf = (v) => pcamFmt(v * k);
   const where = at && E ? `in the set-up: ${mf(at[0])} across, ${mf(at[1])} back, ${Math.abs(at[2] + E.floor) < 1e-4 ? "on the floor" : mf(at[2] + E.floor) + " up"}${E.bb ? ` · ${mf(E.bb.max.x - E.bb.min.x)} × ${mf(E.bb.max.z - E.bb.min.z)} × ${mf(E.bb.max.y - E.bb.min.y)} high` : ""} · ` : "";
