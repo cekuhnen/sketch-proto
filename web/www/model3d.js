@@ -288,17 +288,27 @@ function m3Setup(im, scale) { // the scene and camera for one model as it is now
   E.clay.clippingPlanes = E.depth.clippingPlanes = E.line.clippingPlanes = E.sBack.clippingPlanes = E.sFront.clippingPlanes = planes;
   for (const { mat } of E.meshes) for (const x of [].concat(mat)) if (x) x.clippingPlanes = planes;
   try { m3Sil(E, C, !SV && cam.proj === "ortho"); } catch (e) { console.warn("3D silhouettes:", e); E.silSegs = null; }
-  return { THREE, R, scene, C, E, w, h, planes, near, far, ortho: !SV && cam.proj === "ortho", tanHalf: SV ? SV.tanHalf : Math.tan(m3Fov(cam) / 2) };
+  return { THREE, R, scene, C, E, w, h, im, planes, near, far, ortho: !SV && cam.proj === "ortho", tanHalf: SV ? SV.tanHalf : Math.tan(m3Fov(cam) / 2) };
 }
 // ── the shaded look: a shading study. A sun (direction around the view, height, size) casts soft shadows onto a ground
 // that is invisible except for its shadows (the paper shows through), with sky light for the contact shadow, on a matte,
 // satin or glossy surface. Soft shadows are made by drawing the scene many times with the sun moved a little across its
 // disc (and the sky light coming from another part of the sky each time) and averaging: shadows come out sharp where the
 // object touches the ground and softer further away, as real ones do.
-const M3_SUN = { az: -50, el: 40, soft: 4 }; // −90° = from the left, 0° = from behind you, 90° = from the right, 180° = from behind the objects
-const M3_SUNS = { left: { az: -60, el: 40 }, top: { az: 0, el: 88 }, right: { az: 60, el: 40 }, back: { az: 180, el: 30 } };
+const M3_SUN = { az: -50, el: 40, soft: 4, kind: "sun", dist: 3 }; /* kind "lamp": a point light, dist × the set's size from the middle of its ground */ // −90° = from the left, 0° = from behind you, 90° = from the right, 180° = from behind the objects
+const M3_SUNS = { left: { az: -35, el: 40 }, top: { az: 0, el: 88 }, right: { az: 35, el: 40 }, back: { az: 160, el: 30 } }; /* (not far off your line of sight: the light's vanishing points stay within reach of the picture) */
 const M3_MATS = { matte: { r: 0.95, cc: 0, env: 0.12 }, satin: { r: 0.45, cc: 0, env: 0.5 }, gloss: { r: 0.24, cc: 1, env: 0.8 } }; /* (not sharper: the sun's samples would show as separate dots in the highlight) */
 const m3SunOf = (m) => ({ ...M3_SUN, ...(m.sun || {}) });
+const m3Clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function m3Light(S, m) { // the light as it stands in the scene: its direction from the middle of the ground (a sun: the direction to it), a lamp's position
+  const { THREE, C, E } = S, V = THREE.Vector3, sun = m3SunOf(m), lamp = sun.kind === "lamp";
+  /* around the view (the camera's level right and back), then up by its height */
+  const rh = new V().setFromMatrixColumn(C.matrixWorld, 0).setY(0); if (rh.lengthSq() < 1e-8) rh.set(1, 0, 0); rh.normalize();
+  const bh = new V(-rh.z, 0, rh.x), az = sun.az * DEG, el = m3Clamp(sun.el, 1, 90) * DEG;
+  const dir = rh.clone().multiplyScalar(Math.sin(az) * Math.cos(el)).addScaledVector(bh, Math.cos(az) * Math.cos(el)).add(new V(0, Math.sin(el), 0)).normalize();
+  const c0 = new V(0, E.floor, 0), D = E.radius * m3Clamp(+sun.dist || 3, 0.3, 20);
+  return { sun, lamp, dir, rh, bh, c0, D, pos: lamp ? c0.clone().addScaledVector(dir, D) : null };
+}
 function m3Env(THREE, R) { // a soft studio round the objects, only for reflections (satin, glossy): a sky dome and two softboxes
   if (M3.env) return M3.env;
   const sc = new THREE.Scene(), dome = new THREE.SphereGeometry(10, 32, 16), col = [], p = dome.getAttribute("position");
@@ -309,7 +319,7 @@ function m3Env(THREE, R) { // a soft studio round the objects, only for reflecti
 }
 function m3Acc(THREE, w, h) { // the render targets for averaging (half floats: many passes add up without banding) and the two quads
   const A = M3.acc; if (A && A.w === w && A.h === h) return A;
-  if (A) for (const k of ["pass", "sum", "n", "s", "id"]) if (A[k]) A[k].dispose();
+  if (A) for (const k of ["pass", "sum", "n", "s", "d", "id"]) if (A[k]) A[k].dispose();
   const o = { type: THREE.HalfFloatType, stencilBuffer: true }, Q = M3.accQ || (M3.accQ = (() => {
     const vs = "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", geo = new THREE.PlaneGeometry(2, 2);
     const add = new THREE.ShaderMaterial({ uniforms: { t: { value: null }, k: { value: 1 } }, vertexShader: vs, fragmentShader: "uniform sampler2D t; uniform float k; varying vec2 vUv; void main() { gl_FragColor = texture2D(t, vUv) * k; }",
@@ -331,35 +341,36 @@ function m3Shade(S, m, scale, g) {
   for (const { o } of E.meshes) { o.material = mat; o.castShadow = o.receiveShadow = true; }
   for (const e of E.edges) e.visible = false; E.silLine.visible = false;
   R.shadowMap.enabled = true; R.shadowMap.type = THREE.VSMShadowMap; /* (VSM: each light's own smooth blur; PCF goes blocky when blurred wide) */
-  /* the sun's direction: around the view (the camera's level right and back), then up by its height */
-  const rh = new V().setFromMatrixColumn(C.matrixWorld, 0).setY(0); if (rh.lengthSq() < 1e-8) rh.set(1, 0, 0); rh.normalize();
-  const bh = new V(-rh.z, 0, rh.x), az = sun.az * DEG, el = Math.max(1, Math.min(90, sun.el)) * DEG;
-  const dir = rh.clone().multiplyScalar(Math.sin(az) * Math.cos(el)).addScaledVector(bh, Math.cos(az) * Math.cos(el)).add(new V(0, Math.sin(el), 0)).normalize();
+  const LT = m3Light(S, m), dir = LT.dir;
   const t1 = new V().crossVectors(dir, Math.abs(dir.y) > 0.99 ? new V(1, 0, 0) : new V(0, 1, 0)).normalize(), t2 = new V().crossVectors(dir, t1);
   const hc = -E.floor, light = (k, rad) => { /* a shadow-casting light whose shadow box holds the model and its shadow on the ground */
     const L = new THREE.DirectionalLight(0xffffff, k); L.castShadow = true; L.shadow.mapSize.set(sz, sz); L.shadow.bias = -0.0005; L.shadow.normalBias = Rr * 0.004; L.shadow.radius = rad * sz / 2048; L.shadow.blurSamples = 12;
     const c = L.shadow.camera; c.left = c.bottom = -Rr * 1.05; c.right = c.top = Rr * 1.05; c.near = Rr * 0.5; scene.add(L, L.target); return L;
   };
-  const Ls = light(2.7, 2), Lk = light(0.9, 48), /* the sky's shadows blurred wide: a smooth pool, not separate blots */ hemi = new THREE.HemisphereLight(0xffffff, 0x8f8a80, 0.32); scene.add(hemi);
+  const spot = (k, rad) => { /* a lamp: a point light as a cone that holds the model (its shadows lie inside that cone); no fall-off, so it reads like the sun's shading */
+    const L = new THREE.SpotLight(0xffffff, k, 0, 1, 0, 0); L.castShadow = true; L.shadow.mapSize.set(sz, sz); L.shadow.bias = -0.0005; L.shadow.normalBias = Rr * 0.004; L.shadow.radius = rad * sz / 2048; L.shadow.blurSamples = 12; scene.add(L, L.target); return L;
+  };
+  const aimLamp = (L, p) => { const d = p.length(), c = L.shadow.camera; L.position.copy(p); L.target.position.set(0, 0, 0); L.angle = Math.min(80 * DEG, Math.asin(Math.min(0.98, Rr * 1.05 / Math.max(d, 1e-9))) + 3 * DEG); c.near = Math.max(Rr * 0.02, d - Rr * 1.1); c.far = d + Rr * 14; c.updateProjectionMatrix(); };
+  const Ls = LT.lamp ? spot(2.7, 2) : light(2.7, 2), Lk = light(0.9, 48), /* the sky's shadows blurred wide: a smooth pool, not separate blots */ hemi = new THREE.HemisphereLight(0xffffff, 0x8f8a80, 0.32); scene.add(hemi);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ color: 0x1c1a17, opacity: 0.55 }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = E.floor; ground.scale.setScalar(Rr * 40); ground.receiveShadow = true; scene.add(ground);
   const aim = (L, d) => { L.position.copy(d).multiplyScalar(Rr * 2); L.target.position.set(0, 0, 0); L.shadow.camera.far = Rr * 3 + (hc + Rr) / Math.max(0.05, d.y) + Rr; L.shadow.camera.updateProjectionMatrix(); };
+  const aimS = (ja, jb) => LT.lamp ? aimLamp(Ls, LT.pos.clone().addScaledVector(t1, ja * LT.D).addScaledVector(t2, jb * LT.D)) : aim(Ls, dir.clone().addScaledVector(t1, ja).addScaledVector(t2, jb).normalize()); /* the light, moved a little across its own size */
   const tan = Math.tan(Math.max(0, sun.soft || 0) * DEG), ga = Math.PI * (3 - Math.sqrt(5)), skyMax = 1 - Math.sin(50 * DEG) ** 2;
   R.setRenderTarget(A.sum); R.setClearColor(0x000000, 0); R.clear(); A.Q.add.uniforms.t.value = A.pass.texture; A.Q.add.uniforms.k.value = 1 / N;
   for (let i = 0; i < N; i++) {
     const r = tan * Math.sqrt((i + 0.5) / N), a = i * ga; /* sun: spread evenly over its disc */
-    aim(Ls, dir.clone().addScaledVector(t1, r * Math.cos(a)).addScaledVector(t2, r * Math.sin(a)).normalize());
+    aimS(r * Math.cos(a), r * Math.sin(a));
     const u = (i + 0.5) / N * skyMax, s = Math.sqrt(u), b = i * ga + 1.3; /* sky: cosine-weighted over the high sky (above 50°): a soft pool of shadow round each foot, no long streaks */
     aim(Lk, new V(s * Math.cos(b), Math.sqrt(1 - u), s * Math.sin(b)));
     R.setRenderTarget(A.pass); R.clear(); R.render(scene, C);
     R.setRenderTarget(A.sum); R.autoClear = false; R.render(A.Q.sAdd, A.Q.cam); R.autoClear = true;
   }
   let lab = null;
-  if (m.values) lab = m3ZonePass(S, m, A, { Ls, Lk, hemi, ground, dir, aim }); /* value steps or named zones instead of the full shading */
+  if (m.values) lab = m3ZonePass(S, m, A, { Ls, Lk, hemi, ground, dir, aim0: () => aimS(0, 0), lamp: LT.lamp }); /* value steps or named zones instead of the full shading */
   else { R.setRenderTarget(null); R.clear(); A.Q.out.uniforms.t.value = A.sum.texture; R.render(A.Q.sOut, A.Q.cam); }
   g.drawImage(R.domElement, 0, 0);
-  if (lab) m3Labels(g, lab, w, h);
-  if (m.cons) m3Construct(S, g, dir);
+  if (lab) m3Labels(g, lab, w, h, 1 / Math.max(1, Math.hypot(S.im.m[0], S.im.m[1]) / 0.8)); /* (a picture enlarged on the canvas, as a study with more objects is: its labels no larger than usual) */
   scene.remove(Ls, Ls.target, Lk, Lk.target, hemi, ground); Ls.dispose(); Lk.dispose(); ground.geometry.dispose(); ground.material.dispose();
   for (const { o } of E.meshes) o.castShadow = o.receiveShadow = false;
 }
@@ -374,13 +385,13 @@ const M3_TONES = { //  –   high  light half  core  refl  cast  occl  (sRGB gre
 };
 function m3ZoneQ(THREE) { // the quad that sorts pixels into zones: as tones (onto the canvas) or as zone numbers (to find label spots)
   if (M3.zoneQ) return M3.zoneQ;
-  const mat = new THREE.ShaderMaterial({ uniforms: { tN: { value: null }, tS: { value: null }, tA: { value: null }, Lv: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() }, tone: { value: new Array(8).fill(0) }, idOut: { value: 0 } },
+  const mat = new THREE.ShaderMaterial({ uniforms: { tN: { value: null }, tS: { value: null }, tA: { value: null }, tD: { value: null }, useD: { value: 0 }, Lv: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() }, tone: { value: new Array(8).fill(0) }, idOut: { value: 0 } },
     vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }", blending: THREE.NoBlending, depthTest: false, depthWrite: false,
-    fragmentShader: `uniform sampler2D tN, tS, tA; uniform vec3 Lv; uniform vec2 px; uniform float tone[8]; uniform float idOut; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tN, tS, tA, tD; uniform float useD; uniform vec3 Lv; uniform vec2 px; uniform float tone[8]; uniform float idOut; varying vec2 vUv;
       int zone(vec2 uv, out float cov) {
         vec4 n4 = texture2D(tN, uv); cov = clamp(n4.a, 0.0, 1.0);
         if (n4.a > 0.5) {
-          vec3 n = normalize(n4.rgb / n4.a * 2.0 - 1.0); float d = dot(n, Lv); vec4 s4 = texture2D(tS, uv); float s = s4.r / max(s4.a, 1e-4);
+          vec3 n = normalize(n4.rgb / n4.a * 2.0 - 1.0); float d = dot(n, Lv); if (useD > 0.5) { vec4 d4 = texture2D(tD, uv); float dl = d4.r / max(d4.a, 1e-4); d = dl > 0.03 ? dl : min(d, 0.03); } /* (a lamp: its direction differs from place to place, so the lit side is read from an unshadowed pass) */ vec4 s4 = texture2D(tS, uv); float s = s4.r / max(s4.a, 1e-4);
           if (d > 0.08) { if (s < 0.5 * d) return 6; if (d > 0.93) return 1; if (d > 0.45) return 2; return 3; }
           return d > -0.35 ? 4 : 5;
         }
@@ -399,14 +410,15 @@ function m3ZoneQ(THREE) { // the quad that sorts pixels into zones: as tones (on
   return (M3.zoneQ = { mat, s });
 }
 function m3ZonePass(S, m, A, sh) { // after the shaded passes: the normal and hard-shadow passes, then the zones onto the canvas; → label spots
-  const { THREE, R, scene, C, E, w, h, planes } = S, { Ls, Lk, hemi, ground, dir, aim } = sh, Z = m3ZoneQ(THREE);
+  const { THREE, R, scene, C, E, w, h, planes } = S, { Ls, Lk, hemi, ground, dir, aim0, lamp } = sh, Z = m3ZoneQ(THREE);
   const rt = (k, o) => A[k] || (A[k] = new THREE.WebGLRenderTarget(o.w || w, o.h || h, o.t));
   const tN = rt("n", { t: { type: THREE.HalfFloatType, samples: 4 } }), tS = rt("s", { t: { type: THREE.HalfFloatType, samples: 4 } });
   const nrm = E.zNrm || (E.zNrm = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide })), lam = E.zLam || (E.zLam = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
   nrm.clippingPlanes = lam.clippingPlanes = planes;
-  ground.visible = hemi.visible = Lk.visible = false; Ls.intensity = Math.PI; aim(Ls, dir); /* (a Lambert surface lit by π shows n·l) */
+  ground.visible = hemi.visible = Lk.visible = false; Ls.intensity = Math.PI; aim0(); /* (a Lambert surface lit by π shows n·l) */
   R.setClearColor(0x000000, 0);
   for (const { o } of E.meshes) o.material = lam; R.setRenderTarget(tS); R.clear(); R.render(scene, C);
+  if (lamp) { const tD = rt("d", { t: { type: THREE.HalfFloatType, samples: 4 } }); Ls.castShadow = false; R.setRenderTarget(tD); R.clear(); R.render(scene, C); Ls.castShadow = true; Z.mat.uniforms.tD.value = tD.texture; } Z.mat.uniforms.useD.value = lamp ? 1 : 0;
   for (const { o } of E.meshes) o.material = nrm; R.setRenderTarget(tN); R.clear(); R.render(scene, C);
   ground.visible = hemi.visible = Lk.visible = true;
   const U = Z.mat.uniforms; U.tN.value = tN.texture; U.tS.value = tS.texture; U.tA.value = A.sum.texture; U.Lv.value.copy(dir).transformDirection(C.matrixWorldInverse); U.px.value.set(1 / w, 1 / h); U.tone.value = M3_TONES[m.values] || M3_TONES.zones;
@@ -429,12 +441,12 @@ function m3ZonePass(S, m, A, sh) { // after the shaded passes: the normal and ha
   let cx = 0, cn = 0; for (let i = 0; i < id.length; i++) if (id[i] >= 1 && id[i] <= 5) { cx += i % iw; cn++; }
   return { spots, cx: cn ? cx / cn / iw * w : w / 2 };
 }
-function m3Labels(g, L, w, h) { // each zone's name beside the picture's objects, a leader line to its spot
-  const fs = Math.max(9, Math.round(h * 0.022)), lw = Math.max(1, h / 900), gap = fs * 1.5;
+function m3Labels(g, L, w, h, k = 1) { // each zone's name beside the picture's objects, a leader line to its spot
+  const fs = Math.max(9, Math.round(h * 0.022 * k)), lw = Math.max(1, h / 900 * k), gap = fs * 1.5;
   g.save(); g.font = `600 ${fs}px system-ui, -apple-system, sans-serif`; g.textBaseline = "middle"; g.lineJoin = "round";
   for (const side of [-1, 1]) {
     const S = L.spots.filter((s) => (s.x < L.cx ? -1 : 1) === side).sort((a, b) => a.y - b.y);
-    const xs = S.length ? (side < 0 ? Math.min(...S.map((s) => s.x)) : Math.max(...S.map((s) => s.x))) + side * h * 0.1 : 0;
+    const xs = S.length ? (side < 0 ? Math.min(...S.map((s) => s.x)) : Math.max(...S.map((s) => s.x))) + side * h * 0.1 * k : 0;
     let y0 = -1e9; for (const s of S) { s.ly = Math.max(s.y, y0 + gap); y0 = s.ly; }
     const over = S.length ? S[S.length - 1].ly - (h - fs) : 0; if (over > 0) for (const s of S) s.ly -= over;
     for (const s of S) {
@@ -447,43 +459,33 @@ function m3Labels(g, L, w, h) { // each zone's name beside the picture's objects
   }
   g.restore();
 }
-// The shadow construction, as it is drawn by hand with a sun (parallel rays): the rays converge at the light's vanishing
-// point, their footprints on the ground at the shadow's vanishing point on the horizon. Through each key point (a box's
-// top corners, a turned form's top centre, a sphere's centre) a ray, through the point below it on the ground a line to
-// the shadow vanishing point: where they cross is its shadow. The shadow outlines are the form projected along the rays.
-function m3Construct(S, g, dir) {
-  const { THREE, C, E, w, h } = S, V = THREE.Vector3, PV = new THREE.Matrix4().multiplyMatrices(C.projectionMatrix, C.matrixWorldInverse), fy = E.floor;
-  const hp = (x, y, z, wv) => { const v = new THREE.Vector4(x, y, z, wv).applyMatrix4(PV); return [(v.x + v.w) / 2 * w, (v.w - v.y) / 2 * h, v.w]; }; /* homogeneous picture point */
-  const pt = (p) => { const q = hp(p.x, p.y, p.z, 1); return [q[0] / q[2], q[1] / q[2]]; };
+// The shadow lines, as a shadow is constructed by hand. Each key point of a form (a box's top corners, a round form's
+// top centre, a sphere's centre, a lying cylinder's two end centres) has a light ray through it and a ground line through
+// the point below it on the ground: where the two cross is its shadow.
+//  · a sun (parallel rays): the rays run to the light's vanishing point, the ground lines to the shadow's vanishing point,
+//    which lies on the horizon straight above or below the light's (one vertical line through both);
+//  · a lamp (a point light): the rays start at the lamp, the ground lines at its foot, the point on the ground under it.
+// Worked out here in the picture's own 0…1 coordinates and drawn on the canvas (m3ConsDraw), so the lines reach their
+// vanishing points beyond the picture's edge and stay crisp at any zoom. A guide like the grid: not part of the picture.
+const m3ConsKey = (im) => { const m = im.model; return JSON.stringify([m.mid, m.cam, m.spin || 0, m.sun || 0, m.scene ? [m.scene, im.m] : 0, im.w, im.h]); };
+function m3Construct(S, im) {
+  const { THREE, C, E } = S, m = im.model, V = THREE.Vector3, LT = m3Light(S, m), dir = LT.dir, fy = E.floor, Rr = E.radius;
+  const PV = new THREE.Matrix4().multiplyMatrices(C.projectionMatrix, C.matrixWorldInverse);
+  const hp = (x, y, z, wv) => { const v = new THREE.Vector4(x, y, z, wv).applyMatrix4(PV); return [(v.x + v.w) / 2, (v.w - v.y) / 2, v.w]; }; /* homogeneous picture point (0…1 across and down) */
   const fin = (q) => Math.abs(q[2]) > 1e-6 * (Math.abs(q[0]) + Math.abs(q[1]) + 1e-9) ? [q[0] / q[2], q[1] / q[2]] : null; /* (null: at infinity, the lines are parallel) */
-  const lvpH = hp(dir.x, dir.y, dir.z, 0), hz = Math.hypot(dir.x, dir.z) > 1e-3, svpH = hz ? hp(-dir.x, 0, -dir.z, 0) : null, lvp = fin(lvpH), svp = svpH && fin(svpH);
-  const shadowOf = (p) => p.clone().addScaledVector(dir, -(p.y - fy) / dir.y);
-  const inPic = (p) => !!p && p[0] > -w * 0.02 && p[0] < w * 1.02 && p[1] > -h * 0.02 && p[1] < h * 1.02;
-  const lw = Math.max(1, h / 800), RAY = "#c4462a", GRD = "#2f64a8"; S.cons = null;
-  g.save(); g.lineCap = "round";
-  const line = (pts, col, dash, wd = lw) => { g.strokeStyle = col; g.lineWidth = wd; g.setLineDash(dash ? [lw * 7, lw * 5] : []); g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.stroke(); };
-  const span = (a, b, vp) => { /* the line through a and b, from whichever of a, b and its vanishing point is furthest to the other end */
-    if (!vp) { const d = [b[0] - a[0], b[1] - a[1]]; return [[a[0] - d[0] * 0.15, a[1] - d[1] * 0.15], [b[0] + d[0] * 0.15, b[1] + d[1] * 0.15]]; }
-    const d = [b[0] - a[0], b[1] - a[1]], L2 = d[0] * d[0] + d[1] * d[1] || 1, t = ((vp[0] - a[0]) * d[0] + (vp[1] - a[1]) * d[1]) / L2;
-    const far = !inPic(vp), te = far ? (t > 1 ? Math.min(t, 1.6) : Math.max(t, -0.6)) : t, t0 = Math.min(0, 1, te), t1 = Math.max(0, 1, te), P = (k) => [a[0] + d[0] * k, a[1] + d[1] * k];
-    const out = [P(t0), P(t1)]; if (far && Math.abs(te - t) > 1e-6) out.arrow = te > 1 ? 1 : 0; /* (its vanishing point is off the picture: an arrow points on toward it) */
-    return out;
-  };
-  const arrow = (seg, col) => { if (seg.arrow == null) return; const e = seg[seg.arrow], o = seg[1 - seg.arrow], L = Math.hypot(e[0] - o[0], e[1] - o[1]) || 1, ux = (e[0] - o[0]) / L, uy = (e[1] - o[1]) / L, k = lw * 7;
-    g.setLineDash([]); g.fillStyle = col; g.beginPath(); g.moveTo(e[0] + ux * k, e[1] + uy * k); g.lineTo(e[0] - uy * k * 0.5, e[1] + ux * k * 0.5); g.lineTo(e[0] + uy * k * 0.5, e[1] - ux * k * 0.5); g.fill(); };
-  const dot = (p, col, r = lw * 3.2) => { g.fillStyle = col; g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fill(); };
-  const label = (t, p, col) => { const fs = Math.max(9, Math.round(h * 0.02)); g.font = `600 ${fs}px system-ui, -apple-system, sans-serif`; g.textBaseline = "bottom"; g.setLineDash([]); g.lineWidth = fs * 0.3; g.strokeStyle = "rgba(255,255,255,0.92)"; g.strokeText(t, p[0] + fs * 0.4, p[1] - fs * 0.3); g.fillStyle = col; g.fillText(t, p[0] + fs * 0.4, p[1] - fs * 0.3); };
+  const pt = (p) => { const q = hp(p.x, p.y, p.z, 1); return q[2] > 1e-9 ? [q[0] / q[2], q[1] / q[2]] : null; }; /* (null: behind the camera) */
+  const out = { key: m3ConsKey(im), lamp: LT.lamp, hor: null, L: null, F: null, vd: null, front: false, parts: [] };
   /* the horizon: through the vanishing points of two level directions (none in Ortho: it is at infinity) */
   const h1 = hp(1, 0, 0, 0), h2 = hp(0, 0, 1, 0), Lh = [h1[1] * h2[2] - h1[2] * h2[1], h1[2] * h2[0] - h1[0] * h2[2], h1[0] * h2[1] - h1[1] * h2[0]];
-  if (Math.abs(Lh[1]) > 1e-9 * (Math.abs(Lh[0]) + Math.abs(Lh[2]))) { const y = (x) => -(Lh[0] * x + Lh[2]) / Lh[1]; const ym = y(w / 2);
-    if (ym < 0 || ym > h) label(ym < 0 ? "horizon ↑ above the picture" : "horizon ↓ below the picture", [lw * 6, ym < 0 ? h * 0.04 : h - lw * 6], "#6b665e");
-    else { line([[0, y(0)], [w, y(w)]], "#4f4b45", false, lw * 1.4); label("horizon", [lw * 6, y(lw * 6)], "#6b665e"); } }
-  if (dir.y <= 0.02) { g.restore(); return; } /* (the sun at or below the horizon casts no shadow on the ground) */
-  /* the sun line: the light and shadow vanishing points lie on one vertical vanishing line (through the verticals' VP) — drawn on the
-     canvas by m3ConsDraw, so it and its VPs show beyond the picture's edge too; kept here in the picture's 0…1 coordinates */
-  { const vvH = hp(0, 1, 0, 0), vv = fin(vvH), nz = (p) => p && [p[0] / w, p[1] / h], A = svp || lvp;
-    if (hz && A) { const d = vv ? [vv[0] - A[0], vv[1] - A[1]] : [vvH[0], vvH[1]], L = Math.hypot(d[0], d[1]) || 1;
-      S.cons = { a: nz(A), d: [d[0] / L / w, d[1] / L / h], lvp: nz(lvp), svp: nz(svp) }; } }
+  if (Math.hypot(Lh[0], Lh[1]) > 1e-9 * Math.abs(Lh[2]) && Math.hypot(Lh[0], Lh[1]) > 1e-12) out.hor = Math.abs(Lh[1]) >= Math.abs(Lh[0]) ? [[0, -Lh[2] / Lh[1]], [1, -(Lh[0] + Lh[2]) / Lh[1]]] : [[-Lh[2] / Lh[0], 0], [-(Lh[1] + Lh[2]) / Lh[0], 1]];
+  /* the light and the point its ground lines run to */
+  const hz = Math.hypot(dir.x, dir.z) > 1e-3;
+  if (LT.lamp) { out.L = pt(LT.pos); out.F = pt(new V(LT.pos.x, fy, LT.pos.z)); }
+  else { const lq = hp(dir.x, dir.y, dir.z, 0); out.L = fin(lq); out.front = lq[2] > 0; /* (the sun itself is in front of you; else this is the point opposite it) */ out.F = hz ? fin(hp(-dir.x, 0, -dir.z, 0)) : null; }
+  { const A = out.F || out.L, vvH = hp(0, 1, 0, 0), vv = fin(vvH); /* the vertical through them (toward the verticals' own vanishing point, when there is one) */
+    if (A) { const d = vv ? [vv[0] - A[0], vv[1] - A[1]] : [vvH[0], vvH[1]], l = Math.hypot(d[0], d[1]); if (l > 1e-12) out.vd = [d[0] / l, d[1] / l]; } }
+  const shadowOf = LT.lamp ? (p) => { const dy = LT.pos.y - p.y; if (dy < Rr * 1e-4) return null; /* (level with the lamp or above it: no shadow on the ground) */ return LT.pos.clone().addScaledVector(p.clone().sub(LT.pos), (LT.pos.y - fy) / dy); }
+    : (p) => p.clone().addScaledVector(dir, -(p.y - fy) / dir.y);
   /* the parts: each study object, else the whole model; their key points and shadow outlines */
   const parts = []; E.root.traverse((o) => { if (o.userData && o.userData.part && o.userData.part !== "study") parts.push(o); });
   if (!parts.length) parts.push(E.root);
@@ -492,24 +494,34 @@ function m3Construct(S, g, dir) {
     P.traverse((o) => { if (!o.isMesh || !o.geometry || !o.geometry.getAttribute("position")) return; const pa = o.geometry.getAttribute("position"), st = Math.max(1, Math.floor(pa.count / 3000)); for (let i = 0; i < pa.count; i += st) vs.push(new V().fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld)); });
     if (!vs.length) continue;
     const inv = new THREE.Matrix4().copy(P.matrixWorld).invert(), lb = new THREE.Box3(); for (const v of vs) lb.expandByPoint(v.clone().applyMatrix4(inv)); /* its own box, turned with it */
-    const L = (x, y, z) => new V(x, y, z).applyMatrix4(P.matrixWorld), k = P.userData.part;
-    if (k === "box") for (const [x, z] of [[0, 0], [1, 0], [1, 1], [0, 1]]) keys.push(L(x ? lb.max.x : lb.min.x, lb.max.y, z ? lb.max.z : lb.min.z));
-    else if (k === "sphere") { const c = new V(); lb.getCenter(c); keys.push(L(c.x, c.y, c.z)); }
-    else { const c = new V(); lb.getCenter(c); keys.push(L(c.x, lb.max.y, c.z)); }
-    /* the shadow outline: every point along the rays onto the ground, the hull of those (the shape's base included) */
-    const gp = vs.map((v) => (v.y - fy < 1e-5 ? v : shadowOf(v))).map((v) => [v.x, v.z]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const Lw = (x, y, z) => new V(x, y, z).applyMatrix4(P.matrixWorld), k = P.userData.part, c = new V(); lb.getCenter(c);
+    if (k === "box") for (const [x, z] of [[0, 0], [1, 0], [1, 1], [0, 1]]) keys.push(Lw(x ? lb.max.x : lb.min.x, lb.max.y, z ? lb.max.z : lb.min.z));
+    else if (k === "sphere") keys.push(Lw(c.x, c.y, c.z));
+    else if (k === "cylinderH") keys.push(Lw(c.x, c.y, lb.min.z), Lw(c.x, c.y, lb.max.z));
+    else keys.push(Lw(c.x, lb.max.y, c.z));
+    /* the shadow outline: every point along its ray onto the ground, the hull of those (the form's base included) */
+    const gp = vs.map((v) => (v.y - fy < Rr * 1e-5 ? v : shadowOf(v))).filter(Boolean).map((v) => [v.x, v.z]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
     for (const p of gp) { while (lo.length > 1 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
     for (let i = gp.length - 1; i >= 0; i--) { const p = gp[i]; while (up.length > 1 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
-    const hull = lo.slice(0, -1).concat(up.slice(0, -1)).map(([x, z]) => pt(new V(x, fy, z)));
-    if (hull.length > 2) line([...hull, hull[0]], RAY, false, lw * 1.3);
+    const hg = lo.slice(0, -1).concat(up.slice(0, -1)), hull = hg.map(([x, z]) => pt(new V(x, fy, z)));
+    const part = { hull: hull.length > 2 && hull.every(Boolean) ? hull : null, keys: [] };
     for (const T of keys) {
-      const B = new V(T.x, fy, T.z), Sx = shadowOf(T), t = pt(T), b = pt(B), s = pt(Sx);
-      const r1 = span(t, s, lvp); line(r1, RAY, true); arrow(r1, RAY); if (hz) { const r2 = span(b, s, svp); line(r2, GRD, true); arrow(r2, GRD); }
-      dot(t, RAY, lw * 2.4); dot(b, GRD, lw * 2.4); dot(s, RAY);
+      const Sx = shadowOf(T); if (!Sx) continue;
+      if (k === "box" && hg.length > 2 && !hg.some(([x, z]) => Math.hypot(x - Sx.x, z - Sx.z) < Rr * 2e-3)) continue; /* a corner whose shadow falls inside the outline: its lines would only clutter */
+      const t = pt(T), b = pt(new V(T.x, fy, T.z)), s = pt(Sx); if (t && b && s) part.keys.push({ t, b, s });
     }
+    out.parts.push(part);
   }
-  g.restore(); /* (the light and shadow VPs are drawn on the canvas with the sun line: m3ConsDraw) */
+  return out;
+}
+function m3ConsOf(im) { // an image's shadow lines, worked out again when its model, camera or light changed (a drawing just opened, undo)
+  const m = im.model; if (!m || !m.cons || m.style !== "shade") return null;
+  if (im._cons && (im._cons.key === m3ConsKey(im) || (live && live.kind === "cam3d"))) return im._cons; /* (during a drag each preview brings its own) */
+  const E = M3.cache.get(m.mid);
+  if (E && M3.lib) { let S = null; try { S = m3Setup(im, 1); im._cons = m3Construct(S, im); } catch (e) { console.warn("3D shadow lines:", e); im._cons = { key: m3ConsKey(im), parts: [] }; } finally { if (S) S.scene.remove(S.E.root); } return im._cons; }
+  if (!im._consBusy) { im._consBusy = true; m3Lib().then(() => m3Entry(m)).then(() => draw()).catch(() => {}).finally(() => { im._consBusy = false; }); }
+  return im._cons || null;
 }
 function m3RenderNow(im, scale = 1) { // → a canvas with the model as the camera sees it; full size also finds its snap points
   const S = m3Setup(im, scale), { R, scene, C, E, w, h } = S, st = im.model.style || "clay";
@@ -521,7 +533,7 @@ function m3RenderNow(im, scale = 1) { // → a canvas with the model as the came
   else if (st === "texedges") { pass("color"); g.drawImage(R.domElement, 0, 0); pass("edges"); thick(); } // its textures with its edges (and silhouettes) on top, to trace
   else if (st === "shade") m3Shade(S, im.model, scale, g);
   else { pass(st); g.drawImage(R.domElement, 0, 0); }
-  im._cons = st === "shade" && S.cons || null; /* (the sun line and its VPs, for m3ConsDraw) */
+  im._cons = null; if (st === "shade" && im.model.cons) { try { im._cons = m3Construct(S, im); } catch (e) { console.warn("3D shadow lines:", e); } } /* (drawn on the canvas: m3ConsDraw) */
   if (scale === 1) { try { im.snap = m3SnapCompute(im, S); } catch (e) { console.warn("3D snap points:", e); im.snap = { pts: [], segs: [] }; } }
   scene.remove(E.root); return out;
 }
@@ -808,6 +820,7 @@ addEventListener("drop", async (e) => { const fs = [...(e.dataTransfer ? e.dataT
 const M3_SHAPES = {
   box: { name: "Box", f: [["w", "W", 100], ["d", "D", 100], ["h", "H", 100]] },
   cylinder: { name: "Cylinder", f: [["d", "Ø", 80], ["h", "H", 120]] },
+  cylinderH: { name: "Lying cylinder", f: [["d", "Ø", 80], ["h", "L", 120]] },
   sphere: { name: "Sphere", f: [["d", "Ø", 100]] },
   cone: { name: "Cone", f: [["d", "Ø", 100], ["h", "H", 120]] },
   bottle: { name: "Bottle", f: [["h", "H", 220], ["d", "Ø", 65], ["body", "body", 140], ["neck", "neck Ø", 28], ["neckL", "neck", 25]], tip: { body: "height of the straight body, before the shoulder", neckL: "length of the straight neck" } },
@@ -820,8 +833,11 @@ const M3_SHAPES = {
   chair: { name: "Chair", f: [["h", "seat H", 450], ["w", "W", 450], ["d", "D", 420], ["back", "back H", 850], ["leg", "leg", 30]], tip: { h: "height of the seat top", back: "height of the backrest top", leg: "square leg size" } },
   room: { name: "Room", f: [["w", "W", 4000], ["d", "D", 3500], ["h", "H", 2600], ["wall", "wall", 120], ["doorW", "door W", 900, { min: 0 }], ["doorH", "door H", 2100, { min: 0 }], ["winW", "window W", 1500, { min: 0 }], ["winH", "window H", 1200, { min: 0 }], ["sill", "sill", 900, { min: 0 }], ["walls", "walls", 2, { n: true, min: 1, max: 3 }]],
     tip: { w: "inside width", d: "inside depth", h: "inside height", doorW: "door width, in the left wall (0: no door)", doorH: "door height", winW: "window width, in the back wall (0: no window)", winH: "window height", sill: "height of the window sill above the floor", walls: "1: the back wall only, 2: back and left (a corner, open toward the camera), 3: back, left and right" } },
-  study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* sphere, cube, cylinder and bottle in a row on one ground, in the shaded look */
+  study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* objects in a row on one ground, in the shaded look: a cube to start with, more added from the Camera bar (gen.items) */
 };
+const M3_STUDY = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cylinderH: "Lying cylinder", cone: "Cone", bottle: "Bottle" }, M3_STUDY_MAX = 6;
+const m3StudyItems = (gen) => (Array.isArray(gen.items) && gen.items.length ? gen.items.filter((k) => M3_STUDY[k]) : ["sphere", "box", "cylinder", "bottle"]); /* (none stored: a study from before they could be chosen) */
+const m3StudyWH = (k) => { const p = m3ShapeDefaults(k); return [k === "box" ? p.w : p.d, k === "sphere" || k === "cylinderH" ? p.d : p.h]; }; /* an object's width along the row and its height (mm) */
 const m3ShapeDefaults = (kind) => Object.fromEntries(M3_SHAPES[kind].f.map(([k, , v]) => [k, v]));
 function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at least 1 mm; a neck narrower than the body, …)
   const p = { ...m3ShapeDefaults(kind), ...p0 };
@@ -860,6 +876,7 @@ function m3Shape(THREE, gen) {
   switch (gen.kind) {
     case "box": add(new THREE.BoxGeometry(p.w * u, p.h * u, p.d * u).translate(0, p.h / 2 * u, 0)); break; /* (every shape stands on y = 0: a study sets them on one ground) */
     case "sphere": add(new THREE.SphereGeometry(p.d / 2 * u, 72, 36).translate(0, p.d / 2 * u, 0)); break;
+    case "cylinderH": { const o = m3Shape(THREE, { kind: "cylinder", p }); for (const c of o.children) { c.geometry.rotateX(Math.PI / 2).translate(0, p.d / 2 * u, -p.h / 2 * u); g.add(new THREE.Mesh(c.geometry, mat)); } break; } /* lying on the ground, its axis front to back */
     case "cylinder": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [r, p.h]], [[r, p.h], [0, p.h]]); break; }
     case "cone": { const r = p.d / 2; lathe([[0, 0], [r, 0]], [[r, 0], [0, p.h]]); break; }
     case "bottle": { // a round base, the straight body, an S-shaped shoulder (upright at both ends) into the neck, a flat top
@@ -939,11 +956,10 @@ function m3Shape(THREE, gen) {
       };
       if (n >= 2) side(-W / 2 - t, true); if (n >= 3) side(W / 2, false); break;
     }
-    case "study": { // the four study objects in a row (their default sizes), standing on one ground, centred
-      const parts = ["sphere", "box", "cylinder", "bottle"].map((k) => ({ k, w: m3ShapeWH({ kind: k, p: m3ShapeDefaults(k) })[0] }));
-      const wd = (k, w) => k === "box" ? m3ShapeDefaults("box").w : w; /* (the cube stands square to the row) */
-      let x = -(parts.reduce((s, q) => s + wd(q.k, q.w), 0) + p.gap * (parts.length - 1)) / 2;
-      for (const q of parts) { const o = m3Shape(THREE, { kind: q.k, p: m3ShapeDefaults(q.k) }); x += wd(q.k, q.w) / 2; o.position.x = x * u; x += wd(q.k, q.w) / 2 + p.gap; g.add(o); }
+    case "study": { // the study's objects in a row (their default sizes), standing on one ground, centred
+      const parts = m3StudyItems(gen).map((k) => ({ k, w: m3StudyWH(k)[0] }));
+      let x = -(parts.reduce((s, q) => s + q.w, 0) + p.gap * (parts.length - 1)) / 2;
+      for (const q of parts) { const o = m3Shape(THREE, { kind: q.k, p: m3ShapeDefaults(q.k) }); x += q.w / 2; o.position.x = x * u; x += q.w / 2 + p.gap; g.add(o); }
       break;
     }
     default: throw new Error(`unknown shape “${gen.kind}”`);
@@ -954,7 +970,7 @@ function m3Shape(THREE, gen) {
 function m3ShapeWH(gen) { // [width turned any way, height] in mm: to set shapes side by side on one ground
   const p = m3ShapeFix(gen.kind, gen.p), k = gen.kind;
   if (k === "box" || k === "chair" || k === "room") return [Math.hypot(p.w, p.d) + (k === "room" ? 2 * p.wall : 0), k === "chair" ? p.back : p.h + (k === "room" ? p.wall : 0)];
-  if (k === "study") return [100 + 100 + 80 + 65 + 3 * p.gap, 220];
+  if (k === "study") { const it = m3StudyItems(gen).map(m3StudyWH); return [it.reduce((s, q) => s + q[0], 0) + (it.length - 1) * p.gap, Math.max(...it.map((q) => q[1]))]; }
   if (!["cylinder", "sphere", "cone", "bottle", "flask", "cup", "bowl"].includes(k) && M3.lib) { const b = new M3.lib.THREE.Box3().setFromObject(m3Shape(M3.lib.THREE, gen)); return [Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) * 1000, (b.max.y - b.min.y) * 1000]; }
   return [p.d, k === "sphere" ? p.d : p.h];
 }
@@ -962,7 +978,8 @@ async function insertShape(kind, n = 0) {
   if (!M3_SHAPES[kind]) return; const name = M3_SHAPES[kind].name;
   try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
   const model = m3NewModel({ gen: { kind, p: m3ShapeDefaults(kind) } });
-  if (kind === "study") Object.assign(model, { style: "shade", wide: 1.5, sun: { ...M3_SUN }, mat: "matte" }), model.cam.proj = "p2", model.cam.el = 10 * DEG; /* (low enough that the horizon is in the picture) */ /* a still life to shade: soft sun from the upper left, level 2-point view, room round it for the shadows */
+  if (kind === "study") model.gen.items = ["box"]; /* one cube to begin with: sphere, cylinders… are added from the Camera bar */
+  if (kind === "study") Object.assign(model, { style: "shade", wide: 1.5, sun: { ...M3_SUN, az: -30, el: 38 }, mat: "matte" }), model.cam.proj = "p2", model.cam.el = 10 * DEG; /* (low enough that the horizon is in the picture) */ /* a still life to shade: soft sun from the upper left, level 2-point view, room round it for the shadows */
   let E; try { E = await m3Entry(model); } catch (e) { toast(`${name} couldn't be built (${e.message}).`); return; }
   const L = cur(); if (isModelLayer(L)) for (const x of imgsOf(L)) if (x.model && x.model.gen) try { await m3Entry(x.model); } catch {} /* (a drawing just opened: the shapes beside it, to match their scale) */
   m3AddModel(model, E, name, n);
@@ -970,7 +987,7 @@ async function insertShape(kind, n = 0) {
 // the sizes of the shape the Camera works on, in the Camera bar: each change is one undo step (a new model, so undo brings the old one back)
 function m3ShapeUI(T) {
   const box = $("camShape"), gen = T && T.im.model && T.im.model.gen; if (!box) return;
-  const key = gen ? `${T.im.id}:${gen.kind}:${JSON.stringify(gen.p)}` : ""; if (box.dataset.key === key) return; box.dataset.key = key; box.innerHTML = "";
+  const key = gen ? `${T.im.id}:${gen.kind}:${JSON.stringify(gen.p)}:${gen.items || ""}` : ""; if (box.dataset.key === key) return; box.dataset.key = key; box.innerHTML = "";
   if (!gen || !M3_SHAPES[gen.kind]) return; const S = M3_SHAPES[gen.kind], p = m3ShapeFix(gen.kind, gen.p);
   const mk = ([k, l, , o = {}]) => {
     const lab = document.createElement("label"); lab.title = `${S.name}: ${(S.tip && S.tip[k]) || l}${o.n ? "" : " in mm (real size)"}. Enter or leave the field to apply; ⌘Z undoes it.`;
@@ -984,10 +1001,23 @@ function m3ShapeUI(T) {
 }
 async function m3ShapeSet(k, v) {
   const T = m3Target(); if (!T || !T.im.model.gen) return; const m0 = T.im.model; if (m0.lock) { m3Locked(); return; }
-  const gen = { kind: m0.gen.kind, p: m3ShapeFix(m0.gen.kind, { ...m0.gen.p, [k]: v }) }, nm = { ...m0, gen, mid: m3Uid() };
+  const gen = { ...m0.gen, kind: m0.gen.kind, p: m3ShapeFix(m0.gen.kind, { ...m0.gen.p, [k]: v }) }, nm = { ...m0, gen, mid: m3Uid() };
   try { await m3Lib(); await m3Entry(nm); } catch (e) { toast(`The shape couldn't be built (${e.message}).`); return; }
   const S = M3_SHAPES[gen.kind], F = S.f.find((f) => f[0] === k) || [k, k];
   await m3Change(`${S.name} ${F[1]} ${+gen.p[k].toFixed(1)}${F[3] && F[3].n ? "" : " mm"}`, (m) => ({ ...m, gen, mid: nm.mid }), T);
+  $("camShape").dataset.key = ""; m3ShapeUI(m3Target());
+}
+// a shading study's objects (Camera bar: add / remove): the row is built again and framed, one undo step
+async function m3StudyEdit(fn, label) {
+  const T = m3Target(); if (!T || !T.im.model.gen || T.im.model.gen.kind !== "study") { toast("Objects are added to a shading study: tap Shading with no model selected, or Menu → Insert 3D shape → Shading study."); return; }
+  const m0 = T.im.model; if (m0.lock) { m3Locked(); return; }
+  const items = fn(m3StudyItems(m0.gen).slice()); if (!items) return;
+  const gen = { kind: "study", p: m0.gen.p, items }, nm = { ...m0, gen, mid: m3Uid() }; let E;
+  try { await m3Lib(); E = await m3Entry(nm); } catch (e) { toast(`The study couldn't be built (${e.message}).`); return; }
+  await m3Change(label, (m) => { const o = { ...m, gen, mid: nm.mid }; if (!m.scene) { /* framed again; the picture grows or shrinks with the row, so the objects keep their size on the canvas */
+      o.cam = m3Frame(E, m.cam, T.im.w / T.im.h); o.cam.dist *= m.wide || 1; const im = T.im, f = o.cam.dist / m.cam.dist, c = mPt(im.m, [im.w / 2, im.h / 2]);
+      if (f > 0 && isFinite(f)) { im.m = im.m.map((v, i) => i < 4 ? v * f : v); im.m[4] = c[0] - im.m[0] * im.w / 2 - im.m[2] * im.h / 2; im.m[5] = c[1] - im.m[1] * im.w / 2 - im.m[3] * im.h / 2; } }
+    return o; }, T);
   $("camShape").dataset.key = ""; m3ShapeUI(m3Target());
 }
 
@@ -1028,6 +1058,10 @@ async function m3Change(label, fn, T = m3Target()) {
 }
 // ── the Camera tool ──
 function camDown(e, wx, wy) {
+  { const T0 = m3Target(), lh = T0 && !T0.im.model.lock && m3ConsHit(T0.im, wx, wy); /* a mark of the shadow lines: the sun / lamp or where its ground lines run to */
+    if (lh) { const g = live = { kind: "cam3d", L: T0.L, im: T0.im, mode: "light", lh, m0: T0.im.m.slice(), x0: e.clientX, y0: e.clientY, cam0: { ...T0.im.model.cam, target: T0.im.model.cam.target.slice() }, from: imgCopy(T0.L), src0: T0.im.src, model0: T0.im.model, ready: false, cx: e.clientX, cy: e.clientY };
+      m3Lib().then(() => m3Entry(g.im.model)).then(() => { g.ready = true; if (live === g && g.moved) camMove(g, null); }).catch((err) => { toast(`The model couldn't be loaded (${err.message}).`); if (live === g) live = null; });
+      cv.style.cursor = "grabbing"; draw(); return; } }
   const T = m3Target(wx, wy); if (!T) { m3NoModel(); return; }
   if (T.im.model.lock) { m3Locked(); return; }
   const GZ = m3Gizmo(m3Target()), hz = GZ && m3GizmoHit(GZ, wx, wy); // a handle of the axis gizmo (locked to the grid): move along that grid direction only
@@ -1042,6 +1076,7 @@ function camDown(e, wx, wy) {
 function camMove(g, e) {
   if (e) { g.cx = e.clientX; g.cy = e.clientY; g.dx = e.clientX - g.x0; g.dy = e.clientY - g.y0; g.moved = g.moved || Math.hypot(g.dx, g.dy) > 2; }
   if (!g.ready || !g.moved) return;
+  if (g.mode === "light") { if (!m3LightDrag(g) || g.raf) return; g.raf = requestAnimationFrame(() => { g.raf = 0; if (live !== g) return; g.im.src = m3RenderNow(g.im, 0.5); docVer++; camUI(); draw(); }); return; }
   const c = { ...g.cam0, target: g.cam0.target.slice() }, dx = g.dx || 0, dy = g.dy || 0;
   if (g.mode === "smove" || g.mode === "ground" || g.mode === "sdolly" || g.mode === "axis") { // locked to the grid: move it in the scene (its picture moves / scales; the view follows)
     const im = g.im; if (g.w0 == null) { g.w0 = im.w; g.h0 = im.h; g.sc0 = im.model.scene; } im.w = g.w0; im.h = g.h0; im.model = { ...im.model, scene: g.sc0 }; // (each step from where the drag began)
@@ -1067,9 +1102,9 @@ function camMove(g, e) {
 async function camUp(g) {
   cv.style.cursor = CURSORS.camera;
   if (g.raf) cancelAnimationFrame(g.raf);
-  if (!g.moved || !g.ready) { g.im.src = g.src0; return; }
+  if (!g.moved || !g.ready) { g.im.src = g.src0; if (g.model0) g.im.model = g.model0; draw(); return; }
   g.im.src = m3RenderNow(g.im); g.im.data = null; docVer++;
-  const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", axis: "move along the grid", ground: "move along the ground", sdolly: "move closer / further" }[g.mode] || "camera";
+  const label = { orbit: "orbit camera", pan: "pan camera", dolly: "dolly camera", smove: "move in the scene", axis: "move along the grid", ground: "move along the ground", sdolly: "move closer / further", light: "move the light" }[g.mode] || "camera";
   push({ t: "imgs", layer: g.L.id, label, from: g.from, to: imgCopy(g.L) }); timing.op = label; changed(); camUI(); draw();
 }
 // ── the axis gizmo (a model locked to the grid): handles along the grid's own directions — red to VP1, blue to VP2, green up ──
@@ -1100,22 +1135,92 @@ function m3GizmoDraw(ctx, px) {
     ctx.fillStyle = "#fff"; ctx.fillText(o.lab, o.end[0], o.end[1] + px * 0.5); });
   ctx.restore();
 }
-// The shadow construction's sun line, on the canvas: the vertical vanishing line through the light VP and the shadow VP (on the
-// horizon), drawn across the view like the grid's own lines so both VPs show even when they lie outside the model's picture.
+// The shadow lines on the canvas (m3Construct has the rules): the horizon and the vertical through the light and the point
+// its ground lines run to, drawn right across the view; orange light rays, blue ground lines, the shadow's outline dark.
+// The light's two marks are handles for the Camera tool (m3LightDrag). A mark outside the view gets a pointer at the
+// view's edge, and "show all" (m3ConsFit) zooms out to hold both.
+const M3_CC = { ray: "#d1541c", grd: "#2563b8", out: "#1f1d1a", hor: "#4f4b45", drop: "#8a857c" };
+const m3ConsNames = (c) => c.lamp ? ["lamp", "lamp foot"] : [c.front ? "sun · light VP" : "light VP (sun behind you)", "shadow VP"];
 function m3ConsDraw(ctx, px) {
+  const T = tool === "camera" && !maskEdit ? m3Target() : null, chips = [], far = 3e4 * px;
+  ctx.save(); ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const seg = (a, b, col, wd, dash) => { ctx.strokeStyle = col; ctx.lineWidth = wd * px; ctx.setLineDash(dash ? [6 * px, 4 * px] : []); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); };
+  const long = (a, b, col, wd, dash) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); if (l < 1e-12) return; const k = far / l; seg([a[0] - dx * k, a[1] - dy * k], [a[0] + dx * k, a[1] + dy * k], col, wd, dash); };
+  const from = (vp, a, s, col, wd) => { /* from its vanishing point (or the lamp) through a to s; with neither (Ortho), through both */
+    if (!vp) { const d = [s[0] - a[0], s[1] - a[1]]; seg([a[0] - d[0] * 0.25, a[1] - d[1] * 0.25], [s[0] + d[0] * 0.25, s[1] + d[1] * 0.25], col, wd); return; }
+    const l = Math.hypot(s[0] - vp[0], s[1] - vp[1]); if (l < 1e-12) return; const d = [(s[0] - vp[0]) / l, (s[1] - vp[1]) / l], ta = (a[0] - vp[0]) * d[0] + (a[1] - vp[1]) * d[1];
+    const lo = Math.max(Math.min(0, ta), l - far), hi = Math.min(Math.max(l, ta) + 10 * px, l + far); seg([vp[0] + d[0] * lo, vp[1] + d[1] * lo], [vp[0] + d[0] * hi, vp[1] + d[1] * hi], col, wd);
+  };
+  const dot = (p, col, r) => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p[0], p[1], r * px, 0, 7); ctx.fill(); };
+  const text = (t, x, y, col, al = "left") => { ctx.setLineDash([]); ctx.font = `600 ${11 * px}px system-ui,sans-serif`; ctx.textBaseline = "middle"; ctx.textAlign = al; ctx.lineWidth = 3.5 * px; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y); };
   for (const L of layers) { if (L.kind !== "paint" || !shown(L)) continue;
-    for (const im of imgsOf(L)) { const c = im._cons; if (!c || !im.model || !im.model.cons || im.q || im.lat) continue;
-      const W = (p) => mPt(im.m, [p[0] * im.w, p[1] * im.h]), a = W(c.a), b = W([c.a[0] + c.d[0], c.a[1] + c.d[1]]), dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, k = 1e5 * px / l;
-      ctx.save(); ctx.lineCap = "round";
-      ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 3 * px; ctx.beginPath(); ctx.moveTo(a[0] - dx * k, a[1] - dy * k); ctx.lineTo(a[0] + dx * k, a[1] + dy * k); ctx.stroke();
-      ctx.strokeStyle = "#c4462a"; ctx.lineWidth = 1.25 * px; ctx.setLineDash([7 * px, 5 * px]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.font = `600 ${11 * px}px system-ui,sans-serif`; ctx.textBaseline = "middle";
-      for (const [p, col, t] of [[c.lvp, "#c4462a", "light VP"], [c.svp, "#2f64a8", "shadow VP"]]) { if (!p) continue; const q = W(p);
-        ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = col; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.arc(q[0], q[1], 6 * px, 0, 7); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(q[0], q[1], 2 * px, 0, 7); ctx.fill();
-        const X = ctx.getTransform(), rt = X.a * q[0] + X.c * q[1] + X.e > ctx.canvas.width * 0.8, tx = q[0] + (rt ? -10 : 10) * px; ctx.textAlign = rt ? "right" : "left"; /* (near the right edge: the label goes on its left) */
-        ctx.lineWidth = 3 * px; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(t, tx, q[1]); ctx.fillStyle = col; ctx.fillText(t, tx, q[1]); }
-      ctx.restore(); } }
+    for (const im of imgsOf(L)) { if (!im.model || im.q || im.lat) continue; const c = m3ConsOf(im); if (!c || !c.parts) continue;
+      const W = (p) => p && mPt(im.m, [p[0] * im.w, p[1] * im.h]), act = !!T && T.im === im && !im.model.lock, Lq = W(c.L), Fq = W(c.F), names = m3ConsNames(c);
+      if (c.hor) { const a = W(c.hor[0]), b = W(c.hor[1]); long(a, b, M3_CC.hor, 1.25); text("horizon", a[0] + 6 * px, a[1] - 9 * px, M3_CC.hor); }
+      { const A = Fq || Lq; if (A && c.vd) { const B = W([(c.F || c.L)[0] + c.vd[0] * 0.1, (c.F || c.L)[1] + c.vd[1] * 0.1]); if (c.lamp && Lq && Fq) seg(Lq, Fq, M3_CC.ray, 1.5); else long(A, B, M3_CC.ray, 1, true); } }
+      for (const P of c.parts) {
+        if (P.hull) { const H = P.hull.map(W); ctx.strokeStyle = M3_CC.out; ctx.lineWidth = 1.5 * px; ctx.setLineDash([]); ctx.beginPath(); H.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); ctx.stroke(); }
+        for (const K of P.keys) { const t = W(K.t), b = W(K.b), s = W(K.s);
+          seg(t, b, M3_CC.drop, 1, true); from(Fq, b, s, M3_CC.grd, 1.1); from(Lq, t, s, M3_CC.ray, 1.1);
+          dot(t, M3_CC.ray, 2.6); dot(b, M3_CC.grd, 2.6); dot(s, "#fff", 3.8); dot(s, M3_CC.out, 2.6); }
+      }
+      [[Lq, M3_CC.ray, names[0], c.lamp ? "lamp" : "sun"], [Fq, M3_CC.grd, names[1], "vp"]].forEach(([q, col, name, kind]) => { if (!q) return;
+        const r = act ? 7 : 5; ctx.setLineDash([]); ctx.strokeStyle = col; ctx.lineWidth = 2 * px;
+        if (kind === "sun" && c.front) { ctx.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; ctx.moveTo(q[0] + Math.cos(a) * (r + 3) * px, q[1] + Math.sin(a) * (r + 3) * px); ctx.lineTo(q[0] + Math.cos(a) * (r + 7) * px, q[1] + Math.sin(a) * (r + 7) * px); } ctx.stroke(); }
+        ctx.fillStyle = kind === "lamp" ? "#ffd75a" : "#fff"; ctx.beginPath(); ctx.arc(q[0], q[1], r * px, 0, 7); ctx.fill(); ctx.stroke(); dot(q, col, 2.2);
+        const X = ctx.getTransform(), rt = X.a * q[0] + X.c * q[1] + X.e > ctx.canvas.width * 0.8; /* (near the right edge: the label goes on its left) */
+        text(name, q[0] + (rt ? -1 : 1) * (kind === "sun" && c.front ? 20 : 12) * px, q[1], col, rt ? "right" : "left"); chips.push({ q, col, name });
+      });
+    } }
+  ctx.restore();
+  if (!chips.length) return;
+  /* a mark outside the view: a pointer toward it at the view's edge (inside the bars) */
+  const X = ctx.getTransform(), k = Math.hypot(X.a, X.b) * px, cw = ctx.canvas.width, ch = ctx.canvas.height, r = cv.getBoundingClientRect();
+  const sc = chips.map((c) => ({ ...c, x: X.a * c.q[0] + X.c * c.q[1] + X.e, y: X.b * c.q[0] + X.d * c.q[1] + X.f })).filter((c) => c.x < 0 || c.y < 0 || c.x > cw || c.y > ch); if (!sc.length) return;
+  const bar = ($("uiCtx") || $("bar")).getBoundingClientRect(), side = innerWidth > 760 ? $("side").getBoundingClientRect().width + 24 : 0;
+  const x0 = 96 * k, y0 = (Math.max(bar.bottom - r.top, 0) + 18) * k, x1 = cw - (side + 18) * k, y1 = ch - 76 * k, mx = (x0 + x1) / 2, my = (y0 + y1) / 2; if (x1 - x0 < 80 * k || y1 - y0 < 80 * k) return;
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.font = `600 ${11 * k}px system-ui,sans-serif`; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+  for (const c of sc) {
+    const dx = c.x - mx, dy = c.y - my, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+    const t = Math.min(Math.abs(dx) > 1e-9 ? ((dx > 0 ? x1 : x0) - mx) / dx : Infinity, Math.abs(dy) > 1e-9 ? ((dy > 0 ? y1 : y0) - my) / dy : Infinity), ex = mx + dx * t, ey = my + dy * t, s = 8 * k;
+    ctx.fillStyle = c.col; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5 * k; ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - ux * s * 1.7 - uy * s * 0.75, ey - uy * s * 1.7 + ux * s * 0.75); ctx.lineTo(ex - ux * s * 1.7 + uy * s * 0.75, ey - uy * s * 1.7 - ux * s * 0.75); ctx.closePath(); ctx.stroke(); ctx.fill();
+    const al = ux > 0.35 ? "right" : ux < -0.35 ? "left" : "center", tx = ex - ux * s * 2.6, ty = ey - uy * s * 2.6 - (al === "center" ? uy * 6 * k : 0); ctx.textAlign = al;
+    ctx.lineWidth = 3.5 * k; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(c.name, tx, ty); ctx.fillStyle = c.col; ctx.fillText(c.name, tx, ty);
+  }
+  ctx.restore();
+}
+function m3ConsHit(im, wx, wy) { // the light's mark under the pointer: "L" (sun / lamp) or "F" (shadow VP / lamp foot)
+  const c = im.model && im.model.cons && im.model.style === "shade" && !im.q && !im.lat && im._cons; if (!c) return null;
+  let best = null; for (const k of ["L", "F"]) { if (!c[k]) continue; const q = mPt(im.m, [c[k][0] * im.w, c[k][1] * im.h]), d = Math.hypot(wx - q[0], wy - q[1]); if (d <= 14 / view.s && (!best || d < best.d)) best = { k, d }; }
+  return best && best.k;
+}
+// Dragging a mark moves the light. A sun: its light VP anywhere (the sun's direction is the view ray through that point),
+// its shadow VP along the horizon (turns the sun round, its height kept). A lamp: the lamp up and down above its foot,
+// the foot across the ground (the lamp's height kept).
+function m3LightDrag(g) {
+  const im = g.im, m = im.model, V = M3.lib.THREE.Vector3;
+  if (!g.LS) { const S = m3Setup(im, 1), LT = m3Light(S, m); S.scene.remove(S.E.root); g.LS = { C: S.C, E: S.E, LT, sun0: m3SunOf(m) }; }
+  const { C, E, LT, sun0 } = g.LS, [wx, wy] = toWorld(g.cx, g.cy), q = mPt(invM(im.m), [wx, wy]), nx = 2 * q[0] / im.w - 1, ny = 1 - 2 * q[1] / im.h;
+  const O = new V(nx, ny, -1).unproject(C), v = new V(nx, ny, 1).unproject(C).sub(O).normalize(); /* the view ray through the pointer */
+  let d, D = sun0.dist;
+  if (!LT.lamp) {
+    if (g.lh === "L") { d = v.clone(); if (g.sgn == null) g.sgn = v.dot(LT.dir) < 0 ? -1 : 1; d.multiplyScalar(g.sgn); if (d.y < 0) d.negate(); /* (dragged across the horizon: the sun in front of you becomes the sun behind you) */ }
+    else { const hv = new V(v.x, 0, v.z); if (hv.lengthSq() < 1e-9) return false; hv.normalize(); if (g.sgn == null) g.sgn = hv.dot(LT.dir) < 0 ? -1 : 1; const el = m3Clamp(sun0.el, 1, 90) * DEG; d = hv.multiplyScalar(g.sgn * Math.cos(el)).setY(Math.sin(el)); }
+  } else {
+    const fy = E.floor; let F = new V(LT.pos.x, fy, LT.pos.z), hgt = LT.pos.y - fy;
+    if (g.lh === "F") { if (Math.abs(v.y) < 1e-6) return false; const t = (fy - O.y) / v.y; if (t <= 0) return false; /* (above the horizon: not on the ground) */ F = O.clone().addScaledVector(v, t); }
+    else { const n = C.getWorldDirection(new V()); n.y = 0; if (n.lengthSq() < 1e-6) C.getWorldDirection(n); n.normalize(); const den = v.dot(n); if (Math.abs(den) < 1e-6) return false; const t = F.clone().sub(O).dot(n) / den; if (t <= 0) return false; hgt = Math.max(E.radius * 0.05, O.y + v.y * t - fy); }
+    const vec = new V(F.x, hgt, F.z); D = m3Clamp(vec.length() / E.radius, 0.3, 20); d = vec.normalize();
+  }
+  const el = m3Clamp(Math.asin(m3Clamp(d.y, -1, 1)) / DEG, 2, 90), az = Math.atan2(d.dot(LT.rh), d.dot(LT.bh)) / DEG;
+  im.model = { ...m, sun: { ...m3SunOf(m), az: +az.toFixed(2), el: +el.toFixed(2), dist: +D.toFixed(3) } }; return true;
+}
+function m3ConsFit() { // zoom out until the picture and the light's marks are all in view
+  const T = m3Target(), c = T && m3ConsOf(T.im); if (!c) { toast("Turn on “shadow lines” first (Camera bar, shaded look)."); return; }
+  const im = T.im, W = (p) => mPt(im.m, [p[0] * im.w, p[1] * im.h]), P = [[0, 0], [1, 0], [1, 1], [0, 1]].map(W), size = Math.hypot(P[2][0] - P[0][0], P[2][1] - P[0][1]), mid = W([0.5, 0.5]), names = m3ConsNames(c), out = [];
+  [c.L, c.F].forEach((p, i) => { if (!p) return; const q = W(p); if (Math.hypot(q[0] - mid[0], q[1] - mid[1]) < size * 12) P.push(q); else out.push(names[i]); });
+  fitDrawing([Math.min(...P.map((p) => p[0])), Math.min(...P.map((p) => p[1])), Math.max(...P.map((p) => p[0])), Math.max(...P.map((p) => p[1]))]);
+  if (out.length) toast(`The ${out.join(" and the ")} ${out.length > 1 ? "are" : "is"} too far away to show: a wider lens (24 mm) or a light more in line with your view brings ${out.length > 1 ? "them" : "it"} closer.`);
 }
 function m3AxisT(S, X0, a, u, q, R) { // the distance t along axis a from X0 whose picture is q (canvas units) along u from where it began
   const zz0 = -X0[2], lim = (zz0 - R * 0.15) / Math.max(Math.abs(a[2]), 1e-9), lo0 = a[2] > 0 ? -1e4 * R : -lim, hi0 = a[2] > 0 ? lim : 1e4 * R, /* (a[2] > 0: moving that way comes towards the camera, so the far end is limited; else the near end) */ c0 = m3Proj(S, X0);
@@ -1146,7 +1251,8 @@ function m3Nudge(e) { // arrow keys: nudge a model locked to the grid (Camera to
 const M3_VIEWS = { front: [0, 0], side: [90, 0], top: [0, 89.9], iso: [45, 35.264] };
 function camUI() {
   const T = m3Target(), m = T && T.im.model;
-  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat", "camVal", "camCons"]) $(id).disabled = !m;
+  for (const id of ["camPersp", "camP2", "camOrtho", "camLens", "camStyle", "camSpin", "camLock", "camFit", "camGrid", "camLight", "camCut", "camCutAt", "camCap", "camScene", "camSunAz", "camSunEl", "camSoft", "camMat", "camVal", "camCons", "camDist", "camConsFit"]) $(id).disabled = !m;
+  for (const id of ["camLightSeg", "camSunSeg", "camStudySeg"]) for (const b of $(id).children) b.disabled = !m;
   for (const b of $("camViews").children) b.disabled = !m;
   try { m3ShapeUI(T); } catch {}
   $("camShadeBtn").classList.toggle("on", !!(m && m.style === "shade"));
@@ -1159,11 +1265,16 @@ function camUI() {
   const linked = !!(cgrid.link && cgrid.link.layer === T.L.id && cgrid.link.img === T.im.id); $("camGrid").classList.toggle("on", linked);
   const sl = (id, out, v, f) => { if (!$(id).dataset.drag) { if (+$(id).value !== v) $(id).value = v; $(out).textContent = f(v); } }; // (not while it is being dragged: setting a range input mid-drag makes it jump)
   sl("camSpin", "camSpinOut", Math.round(m.spin || 0), (v) => `${v}°`); sl("camLight", "camLightOut", Math.round(m.light ?? 135), (v) => `${v}°`);
-  if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; $("camVal").value = m.values || ""; $("camCons").checked = !!m.cons; }
+  if (shd) { const su = m3SunOf(m); sl("camSunAz", "camSunAzOut", Math.round(su.az), (v) => `${v}°`); sl("camSunEl", "camSunElOut", Math.round(su.el), (v) => `${v}°`); sl("camSoft", "camSoftOut", Math.round(su.soft), (v) => `${v}°`); $("camMat").value = m.mat || "matte"; $("camVal").value = m.values || ""; $("camCons").checked = !!m.cons;
+    const lamp = su.kind === "lamp", st = !!(m.gen && m.gen.kind === "study"), n = st ? m3StudyItems(m.gen).length : 0;
+    for (const b of $("camLightSeg").children) b.classList.toggle("on", (b.dataset.light === "lamp") === lamp);
+    $("camDistLbl").style.display = lamp ? "" : "none"; if (lamp) sl("camDist", "camDistOut", Math.round(su.dist * 10) / 10, (v) => `${v}×`);
+    $("camConsFit").style.display = m.cons ? "" : "none"; $("camStudySeg").style.display = st ? "" : "none";
+    if (st) for (const b of $("camStudySeg").children) b.disabled = b.dataset.add ? n >= M3_STUDY_MAX : n <= 1; }
   $("camCut").value = (m.cut && m.cut.axis) || ""; sl("camCutAt", "camCutAtOut", Math.round(((m.cut && m.cut.at) || 0) * 100), (v) => `${v}%`); $("camCutAt").disabled = $("camCap").disabled = !(m.cut && m.cut.axis); $("camCap").value = m.cap || "solid";
   const E = M3.cache.get(m.mid), at = m.scene && cgrid.cam && m.scene.at, k = m3CPM(), mf = (v) => pcamFmt(v * k);
   const where = at && E ? `in the set-up: ${mf(at[0])} across, ${mf(at[1])} back, ${Math.abs(at[2] + E.floor) < 1e-4 ? "on the floor" : mf(at[2] + E.floor) + " up"}${E.bb ? ` · ${mf(E.bb.max.x - E.bb.min.x)} × ${mf(E.bb.max.z - E.bb.min.z)} × ${mf(E.bb.max.y - E.bb.min.y)} high` : ""} · ` : "";
-  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + where + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
+  $("camInfo").textContent = `${T.im.name}${imgsOf(T.L).filter((x) => x.model).length > 1 ? " (tap another to switch)" : ""} · ` + where + (shd && m.cons && !m.lock ? `shadow lines: drag the ${m3SunOf(m).kind === "lamp" ? "lamp (up / down) or its foot (across the ground)" : "light VP or the shadow VP"} to move the light · ` : "") + (m.lock ? "camera locked" : m.scene ? "locked to the grid · drag the X / Y / Z handles to slide along the grid · drag: move · Shift: along the ground · Alt: closer / further · arrow keys, PgUp / PgDn: nudge" : "drag: orbit · Shift: pan · Alt: dolly");
 }
 $("camPersp").onclick = () => m3Change("perspective", (m) => { m.cam.proj = "persp"; return m; });
 $("camScene").onchange = (e) => { const T = m3Target(); if (!T) { m3NoModel(); camUI(); return; } if (e.target.checked) m3Lock(T); else m3Unlock(T); };
@@ -1186,7 +1297,14 @@ $("camShadeBtn").onclick = () => { /* the shading study in one tap: this model s
 $("camSunSeg").onclick = (e) => { const b = e.target.closest("button[data-sun]"); if (!b) return; m3Change(`sun: ${b.textContent.trim()}`, (m) => { m.sun = { ...m3SunOf(m), ...M3_SUNS[b.dataset.sun] }; return m; }); };
 $("camMat").onchange = (e) => m3Change(`surface: ${e.target.selectedOptions[0].textContent}`, (m) => { m.mat = e.target.value; return m; });
 $("camVal").onchange = (e) => m3Change(`shading: ${e.target.selectedOptions[0].textContent}`, (m) => { m.values = e.target.value || undefined; return m; });
-$("camCons").onchange = (e) => m3Change(e.target.checked ? "shadow construction" : "no shadow construction", (m) => { m.cons = e.target.checked || undefined; return m; });
+$("camCons").onchange = (e) => m3Change(e.target.checked ? "shadow lines" : "no shadow lines", (m) => { m.cons = e.target.checked || undefined; return m; });
+$("camConsFit").onclick = () => m3ConsFit();
+$("camLightSeg").onclick = (e) => { const b = e.target.closest("button[data-light]"); if (!b) return; m3Change(b.dataset.light === "lamp" ? "light: lamp" : "light: sun", (m) => { const s0 = m3SunOf(m); m.sun = { ...s0, kind: b.dataset.light };
+  if (b.dataset.light === "lamp" && s0.kind !== "lamp") Object.assign(m.sun, { el: Math.max(s0.el, 50), soft: Math.min(s0.soft, 2) }); /* a lamp just switched on: high enough for a compact shadow, and a small bulb (a near light blurs its shadows far more than the sun) */
+  return m; }); };
+$("camStudySeg").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.add;
+  if (k) m3StudyEdit((it) => it.length >= M3_STUDY_MAX ? (toast(`A study holds up to ${M3_STUDY_MAX} objects.`), null) : [...it, k], `add ${M3_STUDY[k].toLowerCase()}`);
+  else m3StudyEdit((it) => it.length <= 1 ? (toast("The last object stays: delete the layer to remove the study."), null) : it.slice(0, -1), "remove the last object"); };
 $("camLock").onchange = (e) => m3Change(e.target.checked ? "lock camera" : "unlock camera", (m) => { m.lock = e.target.checked; return m; });
 $("camViews").onclick = (e) => { const b = e.target.closest("button[data-v]"); if (!b) return; const [az, el] = M3_VIEWS[b.dataset.v]; m3Change(`${b.textContent.trim()} view`, (m) => { m.cam.az = az * DEG; m.cam.el = el * DEG; m.cam.roll = 0; return m; }); };
 $("camFit").onclick = () => { const T = m3Target(); if (!T) { m3NoModel(); return; } m3Change("fit model", (m) => { const E = M3.cache.get(m.mid); m.cam = m3Frame(E, m.cam, T.im.w / T.im.h); return m; }, T); };
@@ -1222,5 +1340,6 @@ m3Slider("camSpin", "camSpinOut", (m, v) => ({ ...m, spin: v }), (v) => `${v}°`
 m3Slider("camLight", "camLightOut", (m, v) => ({ ...m, light: v }), (v) => `${v}°`, (v) => `light ${v}°`);
 m3Slider("camSunAz", "camSunAzOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), az: v } }), (v) => `${v}°`, (v) => `sun ${v}°`);
 m3Slider("camSunEl", "camSunElOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), el: v } }), (v) => `${v}°`, (v) => `sun height ${v}°`);
+m3Slider("camDist", "camDistOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), dist: v } }), (v) => `${v}×`, (v) => `lamp distance ${v}×`);
 m3Slider("camSoft", "camSoftOut", (m, v) => ({ ...m, sun: { ...m3SunOf(m), soft: v } }), (v) => `${v}°`, (v) => `shadow softness ${v}°`);
 m3Slider("camCutAt", "camCutAtOut", (m, v) => ({ ...m, cut: m.cut && m.cut.axis ? { ...m.cut, at: v / 100 } : m.cut }), (v) => `${v}%`, (v) => `section at ${v}%`);

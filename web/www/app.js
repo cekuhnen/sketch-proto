@@ -9708,8 +9708,8 @@ function contentBox() {
   try { for (const d of dims) { if (!annShown(d)) continue; const P = dimPrims(d); for (const l of [...P.lines, ...P.ticks]) { add(l[0], l[1]); add(l[2], l[3]); } } } catch {}
   return b;
 }
-function fitDrawing() {
-  const b = contentBox(); if (!b) { toast("Nothing to fit: the visible layers are empty."); return; }
+function fitDrawing(b0) { /* (b0: a box to fit instead of the drawing) */
+  const b = b0 || contentBox(); if (!b) { toast("Nothing to fit: the visible layers are empty."); return; }
   const side = innerWidth > 760 ? $("side").getBoundingClientRect().width + 24 : 0, r = cv.getBoundingClientRect();
   const top = Math.max(($("uiCtx") || $("bar")).getBoundingClientRect().bottom, 62) + 16, bot = 70, w = innerWidth - 48 - side, h = innerHeight - top - bot, bw = Math.max(b[2] - b[0], 1e-6), bh = Math.max(b[3] - b[1], 1e-6);
   const s1 = Math.min(w / bw, h / bh) * 0.92, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, mx = 24 + w / 2 - r.left, my = top + h / 2 - r.top; // (the middle of the free area, canvas pixels)
