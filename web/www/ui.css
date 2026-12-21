@@ -548,7 +548,7 @@ body.uiLefty .side { right: auto; left: calc(12px + var(--sal)); }
 .fcDlgBtns .danger { background: var(--warn); border-color: var(--warn); color: #fff; }
 
 /* the floating bar for a selected image (or a paint layer's own paint): flip, turn, duplicate, delete only */
-.selBar.img #selBarLen, .selBar.img #selLenTool, .selBar.img #selPtsBtn, .selBar.img #selMatchBtn, .selBar.img #selCombBtn, .selBar.img #selToMask, .selBar.img #selRevolve, .selBar.mask #selRevolve, .selBar.img #selMaskMode, .selBar.imgPaint #selDup, .selBar.imgPaint #selArrange { display: none !important; }
+.selBar.img #selBarLen, .selBar.img #selLenTool, .selBar.img #selPtsBtn, .selBar.img #selMatchBtn, .selBar.img #selCombBtn, .selBar.img #selToMask, .selBar.img #selRevolve, .selBar.mask #selRevolve, .selBar.img #selExtrude, .selBar.mask #selExtrude, .selBar.img #selMaskMode, .selBar.imgPaint #selDup, .selBar.imgPaint #selArrange { display: none !important; }
 
 /* Arrange: the small menu under the floating bar's arrange button */
 .arrPop { position: fixed; z-index: 60; display: flex; flex-direction: column; padding: 4px; background: var(--panel, #fff); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.16); }

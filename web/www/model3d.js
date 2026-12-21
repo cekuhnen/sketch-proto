@@ -835,6 +835,7 @@ const M3_SHAPES = {
   room: { name: "Room", f: [["w", "W", 4000], ["d", "D", 3500], ["h", "H", 2600], ["wall", "wall", 120], ["doorW", "door W", 900, { min: 0 }], ["doorH", "door H", 2100, { min: 0 }], ["winW", "window W", 1500, { min: 0 }], ["winH", "window H", 1200, { min: 0 }], ["sill", "sill", 900, { min: 0 }], ["walls", "walls", 2, { n: true, min: 1, max: 3 }]],
     tip: { w: "inside width", d: "inside depth", h: "inside height", doorW: "door width, in the left wall (0: no door)", doorH: "door height", winW: "window width, in the back wall (0: no window)", winH: "window height", sill: "height of the window sill above the floor", walls: "1: the back wall only, 2: back and left (a corner, open toward the camera), 3: back, left and right" } },
   revolve: { name: "Revolved shape", f: [["h", "H", 100], ["d", "Ø", 100]], tip: { h: "height: the profile is stretched to it", d: "largest diameter: the profile is widened to it" } }, /* a profile drawn on the canvas, turned about its axis (gen.prof, see m3ProfileFrom) */
+  extrude: { name: "Extruded shape", f: [["w", "W", 100], ["h", "H", 100], ["dz", "depth", 40], ["r", "edge", 0, { min: 0 }]], tip: { w: "width: the outline is stretched to it", h: "height: the outline is stretched to it", dz: "how far the outline is pushed back (its thickness)", r: "radius of the rounded edges round the front and back faces (0: sharp)" } }, /* an outline drawn on the canvas, pushed back into a solid (gen.loops, see m3OutlineFrom) */
   study: { name: "Shading study", f: [["gap", "gap", 50]], tip: { gap: "space between the objects" } }, /* objects in a row on one ground, in the shaded look: a cube to start with, more added from the Camera bar (gen.items) */
 };
 const M3_STUDY = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cylinderH: "Lying cylinder", cone: "Cone", bottle: "Bottle" }, M3_STUDY_MAX = 6;
@@ -847,6 +848,7 @@ function m3ShapeFix(kind, p0) { // sizes that make a buildable shape (each at le
   if (kind === "bottle") { p.neck = Math.min(p.neck, p.d - 2); p.neckL = Math.min(p.neckL, p.h - 6); p.body = Math.min(p.body, p.h - p.neckL - 4); }
   if (kind === "cup") p.wall = Math.min(p.wall, Math.min(p.d, p.base) / 2 - 1, p.h - 1);
   if (kind === "flask") { p.cap = Math.min(p.cap, p.d - 4); p.capH = Math.min(p.capH, p.h * 0.4); p.h = Math.max(p.h, p.capH + (p.d - p.cap) / 2 + 30); }
+  if (kind === "extrude") p.r = Math.max(0, Math.min(p.r, p.dz / 2 - 0.5, Math.min(p.w, p.h) / 6));
   if (kind === "bowl") { p.wall = Math.min(p.wall, p.h / 3, p.d / 8); p.base = Math.min(p.base, p.d - 4 * p.wall - 2); }
   if (kind === "dryer") { p.nozzle = Math.min(p.nozzle, p.d - 6); p.handle = Math.max(p.handle, 60); p.l = Math.max(p.l, p.d * 1.2); }
   if (kind === "drill") { p.chuck = Math.min(p.chuck, 70); p.bat = Math.min(p.bat, p.h * 0.4); p.h = Math.max(p.h, p.bat + 100); p.l = Math.max(p.l, 110); }
@@ -963,6 +965,17 @@ function m3Shape(THREE, gen) {
       for (const run of gen.prof || []) if (run.length >= 2) lathe(run.map(([r, y]) => [Math.max(0, r * sx), y * sy]));
       if (!g.children.length) throw new Error("the profile is empty"); break;
     }
+    case "extrude": { // the drawn outlines (mm, x from the left, y up), stretched to W × H, pushed back by the depth and centred on it
+      const sx = p.w / (gen.w0 || p.w), sy = p.h / (gen.h0 || p.h), L = (gen.loops || []).filter((l) => l.length >= 3).map((l) => l.map(([x, y]) => new THREE.Vector2(x * sx - p.w / 2, y * sy)));
+      const inside = (q, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i].y > q.y) !== (P[j].y > q.y) && q.x < (P[j].x - P[i].x) * (q.y - P[i].y) / (P[j].y - P[i].y) + P[i].x) c = !c; return c; };
+      const lev = L.map((l, i) => L.reduce((n, o, j) => n + (j !== i && inside(l[0], o) ? 1 : 0), 0)); /* a loop inside one other loop is a hole, inside two an island again… */
+      const r = p.r, dz = Math.max(0.1, p.dz - 2 * r);
+      L.forEach((l, i) => { if (lev[i] % 2) return; const S = new THREE.Shape(l);
+        L.forEach((h, j) => { if (lev[j] === lev[i] + 1 && inside(h[0], l)) S.holes.push(new THREE.Path(h)); });
+        const geo = new THREE.ExtrudeGeometry(S, { depth: dz, steps: 1, curveSegments: 1, bevelEnabled: r > 0, bevelThickness: r, bevelSize: r, bevelOffset: -r, bevelSegments: r > 0 ? 6 : 0 });
+        geo.translate(0, 0, -dz / 2); m3Crease(geo, 40); addm(geo); });
+      if (!g.children.length) throw new Error("the outline is empty"); break;
+    }
     case "study": { // the study's objects in a row (their default sizes), standing on one ground, centred
       const parts = m3StudyItems(gen).map((k) => ({ k, w: m3StudyWH(k)[0] }));
       let x = -(parts.reduce((s, q) => s + q.w, 0) + p.gap * (parts.length - 1)) / 2;
@@ -978,6 +991,7 @@ function m3ShapeWH(gen) { // [width turned any way, height] in mm: to set shapes
   const p = m3ShapeFix(gen.kind, gen.p), k = gen.kind;
   if (k === "box" || k === "chair" || k === "room") return [Math.hypot(p.w, p.d) + (k === "room" ? 2 * p.wall : 0), k === "chair" ? p.back : p.h + (k === "room" ? p.wall : 0)];
   if (k === "study") { const it = m3StudyItems(gen).map(m3StudyWH); return [it.reduce((s, q) => s + q[0], 0) + (it.length - 1) * p.gap, Math.max(...it.map((q) => q[1]))]; }
+  if (k === "extrude") return [Math.hypot(p.w, p.dz), p.h];
   if (!["cylinder", "sphere", "cone", "bottle", "flask", "cup", "bowl", "revolve"].includes(k) && M3.lib) { const b = new M3.lib.THREE.Box3().setFromObject(m3Shape(M3.lib.THREE, gen)); return [Math.hypot(b.max.x - b.min.x, b.max.z - b.min.z) * 1000, (b.max.y - b.min.y) * 1000]; }
   return [p.d, k === "sphere" ? p.d : p.h];
 }
@@ -1085,6 +1099,67 @@ function m3ProfileFrom(D) { // selected strokes → { prof: runs of [r, y] (mm),
   if (rmax < 0.5) return { err: "Revolve: the profile lies on its axis — draw it beside the axis." };
   return { prof: out, h0: ymax, d0: 2 * rmax, box: [x0, y0, x1, y1], left, rc: rmax / k };
 }
+// smooth shading round curves, crisp at corners: each corner of a triangle takes the average normal of the triangles
+// meeting there that turn less than `deg` from its own (non-indexed geometry, as ExtrudeGeometry makes it; in mm)
+function m3Crease(geo, deg) {
+  const pos = geo.getAttribute("position"), n = pos.count, F = new Float32Array(n * 3), A = new Float32Array(n * 3), groups = new Map(), c = Math.cos(deg * DEG);
+  for (let t = 0; t + 2 < n; t += 3) { const ax = pos.getX(t), ay = pos.getY(t), az = pos.getZ(t), ux = pos.getX(t + 1) - ax, uy = pos.getY(t + 1) - ay, uz = pos.getZ(t + 1) - az, vx = pos.getX(t + 2) - ax, vy = pos.getY(t + 2) - ay, vz = pos.getZ(t + 2) - az;
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z) || 1e-12; /* (A: weighted by area; F: unit) */
+    for (let k = t; k < t + 3; k++) { A[3 * k] = x; A[3 * k + 1] = y; A[3 * k + 2] = z; F[3 * k] = x / l; F[3 * k + 1] = y / l; F[3 * k + 2] = z / l; } }
+  for (let i = 0; i < n; i++) { const key = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`; let g = groups.get(key); if (!g) groups.set(key, (g = [])); g.push(i); }
+  const N = new Float32Array(n * 3);
+  for (const g of groups.values()) for (const i of g) { let x = 0, y = 0, z = 0;
+    for (const j of g) if (F[3 * i] * F[3 * j] + F[3 * i + 1] * F[3 * j + 1] + F[3 * i + 2] * F[3 * j + 2] > c) { x += A[3 * j]; y += A[3 * j + 1]; z += A[3 * j + 2]; }
+    const l = Math.hypot(x, y, z) || 1; N[3 * i] = x / l; N[3 * i + 1] = y / l; N[3 * i + 2] = z / l; }
+  geo.setAttribute("normal", new M3.lib.THREE.BufferAttribute(N, 3)); return geo;
+}
+// ── Extrude: an outline drawn on the canvas (the front view) pushed back into a solid ── Select a closed outline (one
+// stroke, or several lines and curves end to end; a gap is closed with a straight line) and tap Extrude. Outlines inside
+// it are holes. Sharp corners stay crisp, freehand wobble is evened out; depth and rounded edges are in the Camera bar.
+const m3Pairs = (d) => { const Q = []; for (let i = 0; i < d.length; i += 2) Q.push([d[i], d[i + 1]]); return Q; };
+function m3FairLoop(Q, tol, step) { // a closed loop (no repeated end) → fewer, smooth points; corners (over 45°) kept sharp
+  { let m = 0, bd = -1; Q.forEach((q, i) => { const d = Math.hypot(q[0] - Q[0][0], q[1] - Q[0][1]); if (d > bd) { bd = d; m = i; } }); /* (split at the point farthest from the start: a loop's two ends are one point) */
+    const a = m3Rdp(Q.slice(0, m + 1), tol), b = m3Rdp([...Q.slice(m), Q[0]], tol); Q = [...a, ...b.slice(1, -1)]; }
+  const n = Q.length; if (n < 3) return null;
+  const turn = Math.cos(45 * DEG), C = [];
+  for (let i = 0; i < n; i++) { const a = Q[(i - 1 + n) % n], p = Q[i], b = Q[(i + 1) % n], u = [p[0] - a[0], p[1] - a[1]], v = [b[0] - p[0], b[1] - p[1]], lu = Math.hypot(...u), lv = Math.hypot(...v); if (lu && lv && (u[0] * v[0] + u[1] * v[1]) / lu / lv < turn) C.push(i); }
+  const dens = (run) => run.length >= 3 ? m3Pairs(curveDense(run.flat(), step)) : run.slice();
+  if (!C.length) { const d = dens([...Q, Q[0]]); d.pop(); return d; }
+  const out = []; for (let c = 0; c < C.length; c++) { const a = C[c], b = C[(c + 1) % C.length], run = []; for (let i = a; ; i = (i + 1) % n) { run.push(Q[i]); if (i === b && run.length > 1) break; } const d = dens(run); d.pop(); out.push(...d); }
+  return out;
+}
+function m3OutlineFrom(D) { // selected strokes → { loops (mm, x from the left, y up), w0, h0, box, bridged } or { err }
+  const k = (units.unit === "px" ? 1 : units.scale) / PX_MM;
+  const polys = []; for (const d of D) { const g = d.shape ? shapeGen(d.shape) : { pts: d.pts, smooth: d.smooth }, P = g.smooth ? curveDense(g.pts, 1) : g.pts; if (P.length >= 4) polys.push(m3Pairs(P)); }
+  if (!polys.length) return { err: "Extrude: select an outline first (a closed shape, or lines and curves end to end)." };
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const P of polys) for (const [x, y] of P) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const W = x1 - x0, H = y1 - y0, S = Math.max(W, H); if (W * k < 1 || H * k < 1) return { err: "Extrude: the outline is too thin — it needs a width and a height." };
+  const meet = S * 0.03, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), loops = [], open = []; let bridged = false;
+  for (const P of polys) (dist(P[0], P[P.length - 1]) < meet ? loops : open).push(P);
+  while (open.length) { let c = open.shift(), grown = true; /* strokes end to end: one loop */
+    while (grown) { grown = false; for (let i = 0; i < open.length; i++) { const o = open[i], e = c[c.length - 1], s0 = c[0], ro = () => o.slice().reverse();
+        if (dist(e, o[0]) < meet) c = c.concat(o.slice(1)); else if (dist(e, o[o.length - 1]) < meet) c = c.concat(ro().slice(1));
+        else if (dist(s0, o[o.length - 1]) < meet) c = o.concat(c.slice(1)); else if (dist(s0, o[0]) < meet) c = ro().concat(c.slice(1)); else continue;
+        open.splice(i, 1); grown = true; break; } }
+    if (dist(c[0], c[c.length - 1]) >= meet) bridged = true; loops.push(c); }
+  const tol = Math.max(0.15, S * k * 0.003), step = Math.max(0.3, S * k / 160), out = [];
+  for (const P of loops) { const Q = P.map(([x, y]) => [(x - x0) * k, (y1 - y) * k]); if (dist(Q[0], Q[Q.length - 1]) < meet * k) Q.pop(); const f = Q.length >= 3 && m3FairLoop(Q, tol, step);
+    if (f) out.push(f.map(([a, b]) => [Math.round(a * 100) / 100, Math.round(b * 100) / 100])); }
+  if (!out.length) return { err: "Extrude: the outline has no area — draw a closed shape." };
+  return { loops: out, w0: W * k, h0: H * k, box: [x0, y0, x1, y1], bridged };
+}
+async function extrudeSelection() {
+  const D = selectedStrokes(); if (!D.length) { toast("Extrude: select an outline first — a closed shape (lines and curves end to end count as one)."); return; }
+  const P = m3OutlineFrom(D); if (P.err) { toast(P.err); return; }
+  try { await m3Lib(); } catch (e) { toast(`The 3D viewer couldn't start (${e.message}).`); return; }
+  const r1 = (v) => Math.round(v * 10) / 10, dz = r1(Math.max(1, Math.min(P.w0, P.h0) * 0.4));
+  const model = m3NewModel({ gen: { kind: "extrude", p: { w: r1(P.w0), h: r1(P.h0), dz, r: 0 }, loops: P.loops, w0: P.w0, h0: P.h0 } });
+  let E; try { E = await m3Entry(model); } catch (e) { toast(`The outline couldn't be extruded (${e.message}).`); return; }
+  const k = (units.unit === "px" ? 1 : units.scale) / PX_MM, [x0, y0, x1, y1] = P.box; /* beside the outline, at its drawn size */
+  m3AddModel(model, E, "Extruded shape", 0, { at: [x1 + (x1 - x0 + dz / k) * 0.6 + 24 / view.s, (y0 + y1) / 2], ppm: 1000 / k });
+  toast(`Extruded: ${r1(P.w0)} × ${r1(P.h0)} mm, ${dz} mm deep${P.loops.length > 1 ? ` (${P.loops.length} outlines: the inner ones are holes)` : ""}${P.bridged ? ". A gap in the outline was closed with a straight line" : ""}. Depth and rounded edges (edge) are in the Camera bar.`);
+}
+$("selExtrude").onclick = () => extrudeSelection();
 async function revolveSelection() {
   const D = selectedStrokes(); if (!D.length) { toast("Revolve: select a profile first — half the outline, drawn beside its axis."); return; }
   const P = m3ProfileFrom(D); if (P.err) { toast(P.err); return; }
