@@ -612,6 +612,7 @@ const AIR_JOIN = 0.25, AIR_JEXT = 0.35;
 // circle under 0.45 widths in radius, over two steps of a fifth of a width: a small circle, a hairpin, a corner)? Their
 // inner sides fold over there — spikes under every small circle, a wedge where a stretch ends — so such a stretch is
 // painted from round spots instead
+var AIR_LIFT = !/[?&]alift=0/.test(location.search); // (test switch: address ?alift=0, see airAcc)
 function airTight(F, w, L = F.L) { const n = F.n, sp = L / Math.max(1, n - 1), e = Math.max(1, Math.min((n - 1) >> 1, Math.round(0.2 * w / Math.max(sp, 1e-6)))), c = Math.cos(Math.min(1.5, e * sp / (0.45 * w))); if (F.closed || n < 3) return false;
   for (let k = 0; k + 2 * e < n; k += Math.max(1, e >> 1)) { const ax = F.X[k + e] - F.X[k], ay = F.Y[k + e] - F.Y[k], bx = F.X[k + 2 * e] - F.X[k + e], by = F.Y[k + 2 * e] - F.Y[k + e]; if (ax * bx + ay * by < c * Math.hypot(ax, ay) * Math.hypot(bx, by)) return true; } return false; }
 function secFrame(P, h, s0n, s1n, noEnd, tS, tE, d = 0, w = 0) {
@@ -2781,18 +2782,22 @@ function airAcc(a, base, R, S) {
     else if (!AF_OFF && !lb.nf && !lb.sp && !A.noUn) { const K = cutsOf(marks); for (const v of K.out) if (v[0] >= lim && v[0] <= sMax) cut = v;
       if (cut) sT = cut[0]; else { sT = Math.min(sT, K.open - 0.6 * w, L - 2.15 * w); /* (a cut shows up 1.5 widths behind the pen) */ if (sT < lim) sT = A.s0; else if (A.un && A.un.big) cut = [sT, false]; else merge = true; } } }
   const cuts = cutsOf(marks.filter(([q, turn]) => turn || q === (cut && cut[0]) || Math.abs(q - sT) > 0.6 * w)).out;
-  const paint = (t, s0, s1, noEnd, G, tZ = false) => { let a = s0, tS = A.tS, un = null; if (A.un) { un = A.un; a = Math.max(A.uS, s0 - 0.6 * w); tS = a > A.uS || A.uT; } // (merged: from a little before, with a round end – it lies on the pass so far)
+  // a merged pass is painted on from a little before its last stretch, with a round end there — but while that is still
+  // within the reach of the pass's flat start (0.8 widths, see DISC), from the start itself: a round end there would put
+  // back what the flat start leaves to the pass before (a dark patch beside the cut, gone on lift)
+  const uA = (s0) => AIR_LIFT && !A.uT && s0 - 0.6 * w < A.uS + 0.8 * w ? A.uS : Math.max(A.uS, s0 - 0.6 * w);
+  const paint = (t, s0, s1, noEnd, G, tZ = false, fresh = false) => { let a = s0, tS = A.tS, un = null; if (A.un) { un = A.un; a = uA(s0); tS = a > A.uS || A.uT; if (fresh && AIR_LIFT) { un = { st: A.un.st, m: new Map() }; a = A.uS; tS = A.uT; } } /* (fresh, a merged pass laid for good: all of it anew — what was merged so far has whole spots where its flat end now is) */ // (merged: from a little before, with a round end – it lies on the pass so far)
     for (const [q, turn] of cuts) if (q > s0 + 2 * h && q < s1 - 2 * h) { paint1(t, a, q, true, tS, turn, G, un); a = q; tS = turn; un = A.un && { st: A.un.st, m: new Map() }; } paint1(t, a, s1, noEnd, tS, tZ, G, un); }; // (G: { ids, at } — only these copies, on a picture that starts at at.x, at.y)
   let D = first ? [0, 0, R.w, R.h] : A.rect, laid = null;
   if (merge) { // the pass so far, with this stretch merged in: kept aside until it can be joined on
-    if (!A.un) { A.un = { st: 0, m: new Map() }; A.uS = A.s0; A.uT = A.tS; } const a0 = Math.max(A.uS, A.s0 - 0.6 * w), t = A.bs; t.save(); paint1(t, a0, sT, true, a0 > A.uS || A.uT, true, null, A.un, true); t.restore();
+    if (!A.un) { A.un = { st: 0, m: new Map() }; A.uS = A.s0; A.uT = A.tS; } const a0 = uA(A.s0), t = A.bs; t.save(); paint1(t, a0, sT, true, a0 > A.uS || A.uT, true, null, A.un, true); t.restore();
     if (A.un.m.size < M.length) { A.un = null; A.noUn = true; } else { for (const b of A.un.m.values()) if (b.W * b.H > 3e5) A.un.big = true; A.turns = turns.filter((q) => q <= sT); for (const [q] of marks) if (q <= sT) A.o = q; A.o = Math.max(A.o ?? 0, sT - 6 * w); A.s0 = sT; A.tS = false; } }
   else if (sT - A.s0 >= Math.max(0.5 * w, 6 / view.s)) { // a stretch the pen has left behind: painted for good
-    const tZ = !!(cut && cut[1]); laid = [A.un ? A.uS : A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(laid[0], sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }, tZ); p.c.restore(); });
-    else { const t = A.bs; t.save(); paint(t, A.s0, sT, true, undefined, tZ); t.restore(); }
+    const tZ = !!(cut && cut[1]); laid = [A.un ? A.uS : A.s0, sT]; if (GR) GR.forEach((ids, g) => { const d = rectCut(rectOf(laid[0], sT, ids.map((q) => q[1])), [0, 0, R.w, R.h]); if (!d) return; const p = airPicFor(g, d, R); p.c.save(); paint(p.c, A.s0, sT, true, { ids, at: p }, tZ, true); p.c.restore(); });
+    else { const t = A.bs; t.save(); paint(t, A.s0, sT, true, undefined, tZ, true); t.restore(); }
     D = rectUnion(D, rectOf(laid[0], sT)); for (const v of cuts) if (v[0] > A.s0 + 2 * h && v[0] < sT - 2 * h) (A.cl ||= []).push(v); if (cut) (A.cl ||= []).push([sT, tZ]); /* (A.cl: where the passes were parted for good, A.tc below: near the pen in this frame — the finished stroke is parted there too, see b.ac) */ for (const [q] of cuts) if (q < sT) A.l0 = q; if (cut) A.l0 = sT; A.turns = turns.filter((q) => q <= sT); A.s0 = A.o = sT; A.tS = tZ; if (cut && A.un) { A.un = { st: A.un.st, m: new Map() }; A.uS = sT; A.uT = tZ; } else A.un = null; } /* (cut in a tight place: the next pass starts there, painted the same way) */
   A.tc = cuts.filter(([q]) => q > A.s0 + 2 * h && q < L - 2 * h); A.g = live;
-  const sR = A.un ? Math.max(A.uS, A.s0 - 0.6 * w) : A.s0, rt = rectOf(sR, L); /* (what changes from frame to frame) */ D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
+  const sR = A.un ? uA(A.s0) : A.s0, rt = rectOf(sR, L); /* (what changes from frame to frame) */ D = rectUnion(D, rt); A.rect = rt; A.P0 = P; snap.prev = null;
   D = [Math.max(0, D[0]), Math.max(0, D[1]), Math.min(R.w, D[2]), Math.min(R.h, D[3])];
   const grain = AF_OFF ? null : { gr: lb.gr === true ? 0.45 : +lb.gr || 0, q: airTone(lb).q, op: lb.op, color: ps.color }, sd0 = (ps.seed ?? ps.id) | 0;
   // a pass merged so far (A.un) is on none of the copies' pictures yet: it belongs to their tips wherever something is drawn again
