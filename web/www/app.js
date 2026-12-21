@@ -608,6 +608,12 @@ function nearRuns(F, reach, r) {
 // (d: normals as steadyNormals, see there; w: the brush width — where the stretch meets the one before or after it, not at
 // a turn, the samples reach on past the joint (AIR_JOIN + AIR_JEXT widths), so each layer can be cut at a place of its own there)
 const AIR_JOIN = 0.25, AIR_JEXT = 0.35;
+// Does the frame F bend tighter than a soft spray's outlines can follow (anywhere along it its direction turns as on a
+// circle under 0.45 widths in radius, over two steps of a fifth of a width: a small circle, a hairpin, a corner)? Their
+// inner sides fold over there — spikes under every small circle, a wedge where a stretch ends — so such a stretch is
+// painted from round spots instead
+function airTight(F, w, L = F.L) { const n = F.n, sp = L / Math.max(1, n - 1), e = Math.max(1, Math.min((n - 1) >> 1, Math.round(0.2 * w / Math.max(sp, 1e-6)))), c = Math.cos(Math.min(1.5, e * sp / (0.45 * w))); if (F.closed || n < 3) return false;
+  for (let k = 0; k + 2 * e < n; k += Math.max(1, e >> 1)) { const ax = F.X[k + e] - F.X[k], ay = F.Y[k + e] - F.Y[k], bx = F.X[k + 2 * e] - F.X[k + e], by = F.Y[k + 2 * e] - F.Y[k + e]; if (ax * bx + ay * by < c * Math.hypot(ax, ay) * Math.hypot(bx, by)) return true; } return false; }
 function secFrame(P, h, s0n, s1n, noEnd, tS, tE, d = 0, w = 0) {
   const m = P.length / 2, c = new Float64Array(m); for (let i = 1; i < m; i++) c[i] = c[i - 1] + Math.hypot(P[2 * i] - P[2 * i - 2], P[2 * i + 1] - P[2 * i - 1]);
   const L = c[m - 1], seg = (t) => { let lo = 0, hi = m - 1; while (hi - lo > 1) { const md = (lo + hi) >> 1; if (c[md] <= t) lo = md; else hi = md; } return lo; };
@@ -1268,7 +1274,7 @@ function brushParts(s, b) {
       if (G.closed) return [...K.slice(1).flatMap((k, i) => part((v) => v.slice(K[i], k + 1), k - K[i] + 1, 0)), ...part((v) => [...v.slice(K[last - 1]), ...v.slice(1, K[0] + 1)], z - K[last - 1] + 1 + K[0], 0)]; // (a closed stroke: its end runs on into its start)
       return E.slice(1).flatMap((k, i) => part((v) => v.slice(E[i], k + 1), k - E[i] + 1, (i === 0 ? cp & 1 : 0) | (i === last ? cp & 2 : 0))); };
     const AC = b.au && Array.isArray(b.ac) && !F.closed ? b.ac : null; // (b.ac: parted where it was while it was drawn, see airAcc — worked out anew, a place could come out a little differently, and the build-up moved when the pen lifted)
-    const LEGD = !!b.au && AF && !SEC && !win && !F.closed && F.n >= 8 && F.L > w && !b.sp && !b.sk && !(b.st && b.st.length) && !!(legs.length || cuts.length || (AC && AC.length)), LYM = LEGD ? { ly: 1 } : {}; // (see legD below; not the spot of a resting pen, a tiny stroke of its own: airDot)
+    const LEGD = !!b.au && AF && !SEC && !win && !F.closed && F.n >= 8 && F.L > w && !b.sp && !b.sk && !(b.st && b.st.length) && !!(legs.length || cuts.length || (AC && AC.length) || airTight(F, w)), LYM = LEGD ? { ly: 1 } : {}; // (see legD below; not the spot of a resting pen, a tiny stroke of its own: airDot)
     const byLeg = grE && legs.length && !win ? legs.map(() => []) : null; // even tone: pass after pass, as they were sprayed (and as the stroke in progress lays them) — laid layer after layer over all passes, the rounding to 255 steps added up to a darker scribble
     for (const [li, [j, need, aj, dots]] of DISC ? [] : LY.entries()) {
       const hj = new Array(F.n); let any = false;
@@ -2051,7 +2057,7 @@ function airLegs(o, g, k) {
   L.P.forEach((Q, i) => { const b = bs[i]; if (!b) return; const w = b[2] - b[0], h = b[3] - b[1], d = new Float32Array(w * h); airSlabs(d, w, h, Q, A, -b[0], -b[1]);
     for (let y = 0; y < h; y++) { let j = (y + b[1] - Y) * W + b[0] - X, n = y * w; for (let x = 0; x < w; x++) acc[j++] += d[n++]; } });
   if (!airSmL || airSmL.canvas.width < W || airSmL.canvas.height < H) { const e = document.createElement("canvas"); e.width = Math.ceil(Math.max(W, airSmL ? airSmL.canvas.width : 0) / 64) * 64; e.height = Math.ceil(Math.max(H, airSmL ? airSmL.canvas.height : 0) / 64) * 64; airSmL = e.getContext("2d", { willReadFrequently: true }); }
-  const u = airSmL, im = u.createImageData(W, H), dd = im.data; for (let i = 0; i < acc.length; i++) dd[4 * i + 3] = acc[i];
+  airSoft(acc, W, H); const u = airSmL, im = u.createImageData(W, H), dd = im.data; for (let i = 0; i < acc.length; i++) dd[4 * i + 3] = acc[i];
   u.setTransform(1, 0, 0, 1, 0, 0); u.globalCompositeOperation = "source-over"; u.clearRect(0, 0, u.canvas.width, u.canvas.height); u.putImageData(im, 0, 0);
   o.save(); o.globalAlpha = 1; o.globalCompositeOperation = "lighter"; o.imageSmoothingEnabled = true; o.setTransform(1, 0, 0, 1, T.e, T.f); o.drawImage(u.canvas, 0, 0, W, H, X * st, Y * st, W * st, H * st); o.restore(); return true;
 }
@@ -2089,6 +2095,7 @@ function airMerge(c, s, g, k, T, st, A, X, Y, W, H) {
   else { o.globalAlpha = 1; o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, o.canvas.width, o.canvas.height); o.setTransform(...A, -x0, -y0); airPieces(o, s, g, k / st); o.setTransform(1, 0, 0, 1, 0, 0); im = o.getImageData(0, 0, w, h); d = im.data; }
   if (B) for (let y = 0; y < B.H; y++) { let i = 4 * ((y + B.Y - y0) * w + B.X - x0) + 3, j = y * B.W; for (let x = 0; x < B.W; x++, i += 4, j++) if (B.d[j] > d[i]) d[i] = B.d[j]; }
   if (s.unSave) { const n = new Uint8Array(w * h); for (let i = 0; i < n.length; i++) n[i] = d[4 * i + 3]; s.un.m.set(s.uk, { X: x0, Y: y0, W: w, H: h, d: n }); return true; }
+  if (g.disc && AIR_SOFT) { const f = new Float32Array(w * h); for (let i = 0; i < f.length; i++) f[i] = d[4 * i + 3]; airSoft(f, w, h); for (let i = 0; i < f.length; i++) d[4 * i + 3] = f[i]; } /* (not in what is kept: evened out once, when it is laid) */
   o.globalCompositeOperation = "source-over"; o.clearRect(0, 0, w + 4, h + 4); o.putImageData(im, 0, 0); c.save(); /* (cleared a little past its edge too: scaled up, what an earlier frame left there showed as a hairline) */ c.globalAlpha = 1; c.globalCompositeOperation = "lighter"; c.imageSmoothingEnabled = true; c.setTransform(1, 0, 0, 1, T.e, T.f); c.drawImage(o.canvas, 0, 0, w, h, x0 * st, y0 * st, w * st, h * st); c.restore(); return true;
 }
 // What the nozzle's round spots leave along the samples Q, into the alpha of d (w × h points; A, e, f: world → points): at
@@ -2096,6 +2103,13 @@ function airMerge(c, s, g, k, T, st, A, X, Y, W, H) {
 // circles, where those outlines run over themselves many times. Q.ends: where it meets another stretch, straight across (dir 1:
 // starts there, −1: ends there): the spots near it fade out across that line over ± AIR_JOIN widths, as the other's layers come in (joinKs)
 const airLut = new Float64Array(2048);
+// Where two loops of one pass meet, the stronger of the two counts: a crease between them, seen as a fine line. The values
+// v (w × h, every st-th from o) evened out a little (n times 1 2 1 along and across: in all about a 14th of the spray's half-width)
+let airSoftT = null;
+function airSoft(v, w, h, n = AIR_SOFT) { const st = 1, o = 0; if (!n || w < 3 || h < 3) return; if (!airSoftT || airSoftT.length < w * h) airSoftT = new Float32Array(w * h); const t = airSoftT;
+  for (let q = 0; q < n; q++) { for (let y = 0; y < h; y++) { let i = y * w, j = st * i + o; t[i] = (3 * v[j] + v[j + st]) / 4; for (let x = 1; x < w - 1; x++) { i++; j += st; t[i] = (v[j - st] + 2 * v[j] + v[j + st]) / 4; } i++; j += st; t[i] = (v[j - st] + 3 * v[j]) / 4; }
+    for (let x = 0; x < w; x++) { let i = x, j = st * i + o; v[j] = (3 * t[i] + t[i + w]) / 4; for (let y = 1; y < h - 1; y++) { i += w; j += st * w; v[j] = (t[i - w] + 2 * t[i] + t[i + w]) / 4; } i += w; j += st * w; v[j] = (t[i - w] + 3 * t[i]) / 4; } } }
+var AIR_SOFT = (() => { const m = /[?&]asoft=(\d)/.exec(location.search); return m ? +m[1] : 4; })(); // (test switch: address ?asoft=0 … 9)
 function airDiscs(d, w, h, Q, A, e, f) {
   const q = Math.hypot(A[0], A[1]), N = Q.H.length, BIN = 4; if (!N && !Q.spots.length) return;
   const E = Q.ends.map((v) => { const mir = A[0] * A[3] - A[1] * A[2] < 0 ? -1 : 1, nx = (A[0] * v.nx + A[2] * v.ny) / q, ny = (A[1] * v.nx + A[3] * v.ny) / q; return { ...v, px: A[0] * v.x + A[2] * v.y + e - 0.5, py: A[1] * v.x + A[3] * v.y + f - 0.5, tx: ny * mir * v.dir, ty: -nx * mir * v.dir, r: Math.max(0.5, v.w * q) }; }); // (the way the stroke goes: a quarter turn from its side)
@@ -2735,7 +2749,8 @@ function airAcc(a, base, R, S) {
   const rectOf = (s0, s1, Ms = M) => { const box = [Infinity, Infinity, -Infinity, -Infinity]; // device px of the stretch s0 … s1, with its spray
     for (let i = 0; i < m; i++) { if (c[i] < s0 && !(i + 1 < m && c[i + 1] > s0)) continue; if (i > 0 && c[i - 1] > s1) break; const x = P[2 * i], y = P[2 * i + 1]; if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; }
     return worldRectDev(box, pad, R, Ms); };
-  const paint1 = (t, s0, s1, noEnd, tS, tE, G, un, unSave) => { worldXf(t, R); if (G && G.at) { const T = t.getTransform(); t.setTransform(T.a, T.b, T.c, T.d, T.e - G.at.x, T.f - G.at.y); } for (const [i, mm] of G ? G.ids : M.entries()) { const Q = mm ? applyM(mm, P) : P; drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, un, unSave, uk: i, unDisc: !!un, secF: secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w) }, lb, undefined, undefined, glaze ? 1 : undefined); } };
+  const spotOK = !AF_OFF && !lb.nf && !lb.sp && !lb.sk && !(lb.st && lb.st.length); let TU = null;
+  const paint1 = (t, s0, s1, noEnd, tS, tE, G, un, unSave) => { worldXf(t, R); if (G && G.at) { const T = t.getTransform(); t.setTransform(T.a, T.b, T.c, T.d, T.e - G.at.x, T.f - G.at.y); } for (const [i, mm] of G ? G.ids : M.entries()) { const Q = mm ? applyM(mm, P) : P; const sf = secFrame(Q, h, s0, s1, noEnd, tS, tE, 0.3 * w, w), u2 = un || (spotOK && airTight(sf, w, sf.Ls) ? (TU ||= { st: 0, m: new Map() }) : null); drawBrushStroke(t, { ...ps, seed: ps.seed + i, pts: Q, vis: BIG, un: u2, unSave, uk: i, unDisc: !!u2, secF: sf }, lb, undefined, undefined, glaze ? 1 : undefined); } }; /* (u2: a tight stretch on its own, from round spots as a merged one, see airTight) */
   // where the stroke turns straight back: the stretches end there (each pass its own round end: they build up, as the
   // whole stroke's passes do). Looked for near the pen only; those behind the part that may still change are kept
   const t0 = perf.on ? performance.now() : 0, a0 = Math.max(0, A.s0 - 0.6 * w), sStab = c[Math.min(iS, m - 1)], turns = [...(A.turns ||= [])];
