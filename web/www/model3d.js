@@ -1366,12 +1366,14 @@ function m3LightDrag(g) {
   const el = m3Clamp(Math.asin(m3Clamp(d.y, -1, 1)) / DEG, 2, 90), az = Math.atan2(d.dot(LT.rh), d.dot(LT.bh)) / DEG;
   im.model = { ...m, sun: { ...m3SunOf(m), az: +az.toFixed(2), el: +el.toFixed(2), dist: +D.toFixed(3) } }; return true;
 }
-function m3ConsFit() { // zoom out until the picture and the light's marks are all in view
-  const T = m3Target(), c = T && m3ConsOf(T.im); if (!c) { toast("Turn on “shadow lines” first (Camera bar, shaded look)."); return; }
+function m3ConsFit(auto) { // zoom out until the picture and the light's marks are all in view (auto: only when a mark within reach is hidden — behind a bar, the layers or off the view — and without a word)
+  const T = m3Target(), c = T && m3ConsOf(T.im); if (!c) { if (!auto) toast("Turn on “shadow lines” first (Camera bar, shaded look)."); return; }
   const im = T.im, W = (p) => mPt(im.m, [p[0] * im.w, p[1] * im.h]), P = [[0, 0], [1, 0], [1, 1], [0, 1]].map(W), size = Math.hypot(P[2][0] - P[0][0], P[2][1] - P[0][1]), mid = W([0.5, 0.5]), names = m3ConsNames(c), out = [];
   [c.L, c.F].forEach((p, i) => { if (!p) return; const q = W(p); if (Math.hypot(q[0] - mid[0], q[1] - mid[1]) < size * 12) P.push(q); else out.push(names[i]); });
+  if (auto) { const r = cv.getBoundingClientRect(), side = innerWidth > 760 ? $("side").getBoundingClientRect().width + 24 : 0, top = Math.max(($("uiCtx") || $("bar")).getBoundingClientRect().bottom, 62) + 8; /* (the area the bars leave free, as fitDrawing has it) */
+    if (P.slice(4).every((q) => { const v = w2s(q[0], q[1], view), x = v[0] + r.left, y = v[1] + r.top; return x >= 16 && x <= innerWidth - 16 - side && y >= top && y <= innerHeight - 62; })) return; }
   fitDrawing([Math.min(...P.map((p) => p[0])), Math.min(...P.map((p) => p[1])), Math.max(...P.map((p) => p[0])), Math.max(...P.map((p) => p[1]))]);
-  if (out.length) toast(`The ${out.join(" and the ")} ${out.length > 1 ? "are" : "is"} too far away to show: a wider lens (24 mm) or a light more in line with your view brings ${out.length > 1 ? "them" : "it"} closer.`);
+  if (out.length && !auto) toast(`The ${out.join(" and the ")} ${out.length > 1 ? "are" : "is"} too far away to show: a wider lens (24 mm) or a light more in line with your view brings ${out.length > 1 ? "them" : "it"} closer.`);
 }
 function m3AxisT(S, X0, a, u, q, R) { // the distance t along axis a from X0 whose picture is q (canvas units) along u from where it began
   const zz0 = -X0[2], lim = (zz0 - R * 0.15) / Math.max(Math.abs(a[2]), 1e-9), lo0 = a[2] > 0 ? -1e4 * R : -lim, hi0 = a[2] > 0 ? lim : 1e4 * R, /* (a[2] > 0: moving that way comes towards the camera, so the far end is limited; else the near end) */ c0 = m3Proj(S, X0);
@@ -1450,9 +1452,9 @@ $("camMat").onchange = (e) => m3Change(`surface: ${e.target.selectedOptions[0].t
 $("camVal").onchange = (e) => m3Change(`shading: ${e.target.selectedOptions[0].textContent}`, (m) => { m.values = e.target.value || undefined; return m; });
 $("camCons").onchange = (e) => m3Change(e.target.checked ? "shadow lines" : "no shadow lines", (m) => { m.cons = e.target.checked || undefined; return m; });
 $("camConsFit").onclick = () => m3ConsFit();
-$("camLightSeg").onclick = (e) => { const b = e.target.closest("button[data-light]"); if (!b) return; m3Change(b.dataset.light === "lamp" ? "light: lamp" : "light: sun", (m) => { const s0 = m3SunOf(m); m.sun = { ...s0, kind: b.dataset.light };
+$("camLightSeg").onclick = (e) => { const b = e.target.closest("button[data-light]"); if (!b) return; Promise.resolve(m3Change(b.dataset.light === "lamp" ? "light: lamp" : "light: sun", (m) => { const s0 = m3SunOf(m); m.sun = { ...s0, kind: b.dataset.light };
   if (b.dataset.light === "lamp" && s0.kind !== "lamp") Object.assign(m.sun, { el: Math.max(s0.el, 50), soft: Math.min(s0.soft, 2) }); /* a lamp just switched on: high enough for a compact shadow, and a small bulb (a near light blurs its shadows far more than the sun) */
-  return m; }); };
+  return m; })).then(() => requestAnimationFrame(() => m3ConsFit(true))); }; /* (the marks are other ones now, at other places: keep them in view) */
 $("camStudySeg").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; const k = b.dataset.add;
   if (k) m3StudyEdit((it) => it.length >= M3_STUDY_MAX ? (toast(`A study holds up to ${M3_STUDY_MAX} objects.`), null) : [...it, k], `add ${M3_STUDY[k].toLowerCase()}`);
   else m3StudyEdit((it) => it.length <= 1 ? (toast("The last object stays: delete the layer to remove the study."), null) : it.slice(0, -1), "remove the last object"); };
