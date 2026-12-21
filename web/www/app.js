@@ -4524,21 +4524,23 @@ function viewUI() {
   if ($("rotBtn").textContent !== a) $("rotBtn").textContent = a;
   $("rotBtn").classList.toggle("on", Math.abs(normAng(view.r)) > 1e-9);
 }
+let viewAnim = 0; // (a newer animation, or viewTap taking a reset back, ends the one running)
 function animateView(to, ms = 180) { // ease the view to { s?, r? } about the middle of the screen
-  const [mx, my] = viewMid(), s0 = view.s, r0 = view.r, s1 = to.s ?? s0, r1 = to.r ?? r0, t0 = performance.now();
+  const [mx, my] = viewMid(), s0 = view.s, r0 = view.r, s1 = to.s ?? s0, r1 = to.r ?? r0, t0 = performance.now(), id = ++viewAnim;
   const step = (now) => {
+    if (id !== viewAnim) return;
     const t = Math.min(1, (now - t0) / ms), u = t * t * (3 - 2 * t);
     zoomAt(mx, my, (s0 + (s1 - s0) * u) / view.s); rotateViewAt(mx, my, r0 + (r1 - r0) * u); draw();
     if (t < 1) requestAnimationFrame(step); else changed();
   };
   requestAnimationFrame(step);
 }
-// One tap on a readout resets it; a second tap straight after opens a field for an exact value instead
-// (so the reset waits a moment for that second tap). Enter or leaving the field applies; Esc cancels.
-const VIEW_DBL = 260;
+// One tap on a readout resets it, at once; a second tap straight after takes that reset back and opens a
+// field for an exact value instead. Enter or leaving the field applies; Esc cancels.
+const VIEW_DBL = 300;
 function viewTap(b, reset, edit) { // call on each tap
-  if (b._tap) { clearTimeout(b._tap); b._tap = 0; edit(); }
-  else b._tap = setTimeout(() => { b._tap = 0; reset(); }, VIEW_DBL);
+  if (b._tap) { clearTimeout(b._tap); b._tap = 0; viewAnim++; Object.assign(view, b._v0); draw(); changed(); edit(); }
+  else { b._v0 = { ...view }; reset(); b._tap = setTimeout(() => { b._tap = 0; }, VIEW_DBL); }
 }
 function viewChipEdit(b, text, label, apply) {
   const i = document.createElement("input"), w = b.offsetWidth; let done = false;
