@@ -4505,7 +4505,7 @@ cv.addEventListener("pointerleave", () => { hover = null; if (maskEdit) draw(); 
 // Shift+Space drag (about the middle of the screen, as in Krita) or Option/Alt + scroll (mouse wheel or
 // trackpad, about the pointer); a trackpad rotate in Safari; or drag the angle readout sideways. Near 0°, 90°, 180° and 270° (within 5°) it snaps square; tapping the readout
 // turns it back to the nearest of those (from there, to 0°). The zoom readout shows the zoom; tap
-// it for 100 %. Drawing is unaffected: everything is converted through the turned view.
+// it for 100 %. Tap either readout twice to type an exact value. Drawing is unaffected: everything is converted through the turned view.
 const SNAP_VIEW = 5 * Math.PI / 180;
 function snapViewAngle(a) { const q = Math.round(a / (Math.PI / 2)) * (Math.PI / 2); return Math.abs(a - q) < SNAP_VIEW ? q : a; }
 function rotateViewAt(px, py, r) {
@@ -4528,7 +4528,27 @@ function animateView(to, ms = 180) { // ease the view to { s?, r? } about the mi
   };
   requestAnimationFrame(step);
 }
-$("zoomBtn").onclick = () => animateView({ s: 1 });
+// One tap on a readout resets it; a second tap straight after opens a field for an exact value instead
+// (so the reset waits a moment for that second tap). Enter or leaving the field applies; Esc cancels.
+const VIEW_DBL = 260;
+function viewTap(b, reset, edit) { // call on each tap
+  if (b._tap) { clearTimeout(b._tap); b._tap = 0; edit(); }
+  else b._tap = setTimeout(() => { b._tap = 0; reset(); }, VIEW_DBL);
+}
+function viewChipEdit(b, text, label, apply) {
+  const i = document.createElement("input"), w = b.offsetWidth; let done = false;
+  i.type = "text"; i.inputMode = "decimal"; i.autocomplete = "off"; i.className = "viewedit"; i.value = text; i.setAttribute("aria-label", label); i.style.width = Math.max(64, w + 8) + "px";
+  b.style.display = "none"; b.after(i); i.focus(); i.select();
+  const end = (ok) => {
+    if (done) return; done = true; const t = i.value.trim(), v = parseFloat(t.replace(",", "."));
+    i.remove(); b.style.display = "";
+    if (ok && t !== text && isFinite(v)) apply(v);
+  };
+  i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); end(true); } else if (e.key === "Escape") { e.preventDefault(); end(false); } };
+  i.onblur = () => end(true);
+}
+$("zoomBtn").onclick = () => viewTap($("zoomBtn"), () => animateView({ s: 1 }),
+  () => viewChipEdit($("zoomBtn"), String(Math.round(view.s * 100)), "Zoom in percent", (v) => { if (v > 0) animateView({ s: Math.min(40, Math.max(0.05, v / 100)) }); }));
 $("fitBtn").onclick = () => fitDrawing();
 { // the angle readout: tap to square up, drag sideways to turn
   const b = $("rotBtn"); let g = null;
@@ -4538,7 +4558,8 @@ $("fitBtn").onclick = () => fitDrawing();
     const [mx, my] = viewMid(); rotateViewAt(mx, my, snapViewAngle(g.r + dx * Math.PI / 360)); draw(); // 2 px per degree
   };
   b.onpointerup = () => {
-    if (g && !g.moved) { const q = Math.round(view.r / (Math.PI / 2)) * (Math.PI / 2); animateView({ r: Math.abs(view.r - q) < 1e-9 ? 0 : q }); }
+    if (g && !g.moved) viewTap(b, () => { const q = Math.round(view.r / (Math.PI / 2)) * (Math.PI / 2); animateView({ r: Math.abs(view.r - q) < 1e-9 ? 0 : q }); },
+      () => { const deg = Math.round(normAng(view.r) * 180 / Math.PI * 10) / 10; viewChipEdit(b, String(Math.abs(deg) < 0.05 ? 0 : deg), "Canvas angle in degrees", (v) => animateView({ r: view.r + normAng(v * Math.PI / 180 - view.r) })); }); /* (the short way round) */
     else if (g) changed();
     g = null;
   };
